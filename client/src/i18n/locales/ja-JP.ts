@@ -1,4 +1,16 @@
 export default {
+  starOrders: {
+    short: '星注文',
+    title: '星注文の通知',
+    enabled: '毎時の通知',
+    background: '有効時は待機中も前面のゲーム画面で注文ページを検出します。注文を開くと今回の通知が消えます。',
+    settingsError: '設定を保存できません。',
+    soundError: '再生できません。',
+    plainHint: '指定時刻に通知します。',
+    sound: '通知音',
+    remaining: '残り',
+    done: '本日分は終了しました。次回の日次更新後に通知を再開します。',
+  },
   handbook: {
     plusSuffix: "（上級）",
     locateOnIslet: "ハイライト",

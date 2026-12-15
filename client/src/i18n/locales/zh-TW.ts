@@ -1,4 +1,16 @@
 export default {
+  starOrders: {
+    short: '星訂單',
+    title: '星訂單整點提醒',
+    enabled: '開啟整點提醒',
+    background: '啟用後，即使助手閒置也會在遊戲前景辨識訂單頁。開啟星訂單可清除此提醒。',
+    settingsError: '無法讀寫提醒設定。',
+    soundError: '提示音播放失敗。',
+    plainHint: '助手執行時整點提醒，遊戲可不開。',
+    sound: '聲音提醒',
+    remaining: '剩餘可接',
+    done: '今日次數已用完，次日刷新後恢復提醒。',
+  },
   handbook: {
     plusSuffix: "（進階）",
     locateOnIslet: "點亮",

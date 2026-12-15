@@ -1,4 +1,16 @@
 export default {
+  starOrders: {
+    short: '별 주문',
+    title: '별 주문 알림',
+    enabled: '정각 알림',
+    background: '활성화하면 대기 중에도 게임이 전면에 있을 때 주문 화면을 인식합니다. 주문 화면을 열면 이번 알림이 사라집니다.',
+    settingsError: '설정 저장 오류',
+    soundError: '소리 재생 오류',
+    plainHint: '지정된 정각에 알립니다.',
+    sound: '소리',
+    remaining: '남음',
+    done: '오늘의 주문을 모두 사용했습니다. 다음 초기화 후 알림이 재개됩니다.',
+  },
   handbook: {
     plusSuffix: " (고급)",
     locateOnIslet: "강조",

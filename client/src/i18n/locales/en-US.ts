@@ -1,4 +1,16 @@
 export default {
+  starOrders: {
+    short: 'Star orders',
+    title: 'Star order reminder',
+    enabled: 'Hourly reminders',
+    background: 'While enabled, the assistant checks for the order screen when the game is in focus, even while idle. Open Star Orders to clear this reminder.',
+    settingsError: 'Cannot read or save settings.',
+    soundError: 'Cannot play sound.',
+    plainHint: 'Get a time reminder only.',
+    sound: 'Sound',
+    remaining: 'Remaining',
+    done: 'No orders left today. Reminders resume at the next daily reset.',
+  },
   handbook: {
     plusSuffix: " (Advanced)",
     locateOnIslet: "Highlight",

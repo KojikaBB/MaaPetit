@@ -1,4 +1,5 @@
 pub mod commands;
+mod star_order;
 mod tray;
 
 // 重导出核心子模块供 `main.rs` 及外部调用保持原有路径兼容
@@ -446,10 +447,13 @@ pub fn run() {
             if let Err(e) = tray::init_tray(app.handle()) {
                 log::error!("Failed to initialize system tray: {}", e);
             }
+            star_order::start(app.handle());
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            star_order::star_order_status,
+            star_order::star_order_change,
             commands::core_bridge::aggregator_fetch,
             commands::core_bridge::aggregator_mutate,
             commands::core_bridge::aggregator_get_icon,

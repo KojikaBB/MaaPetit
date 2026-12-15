@@ -1,4 +1,16 @@
 export default {
+  starOrders: {
+    short: '星订单',
+    title: '星订单整点提醒',
+    enabled: '开启整点提醒',
+    background: '开启后，即使助手空闲也会在游戏前台识别订单页。打开星订单可清除本次提醒。',
+    settingsError: '无法读写提醒设置，请检查配置目录。',
+    soundError: '提示音播放失败，请检查声音输出。',
+    plainHint: '助手运行时整点提醒，游戏可以不开。',
+    sound: '声音提醒',
+    remaining: '剩余可接',
+    done: '今日次数已用完，次日刷新后恢复提醒。',
+  },
   handbook: {
     plusSuffix: "（进阶）",
     locateOnIslet: "点亮",

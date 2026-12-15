@@ -14,10 +14,11 @@ import {
   updateIndicatorState,
 } from '@/components/TopBarUpdateIndicator';
 import { isWin32Instance } from '@/utils/idleRelease';
-import { isTauri } from '@/utils/paths';
+import { isTauri, isWindowsOS } from '@/utils/paths';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { useShell } from './ShellContext';
 import { WindowPinControl } from './WindowPinControl';
+import { StarOrderReminder } from './StarOrderReminder';
 
 const LazyUpdatePanel = lazy(async () => {
   const module = await import('@/components/UpdatePanel');
@@ -190,7 +191,7 @@ export function StatusBar() {
           onClick={(e) => toggleConnectPopover(e.currentTarget)}
           aria-expanded={connectPopoverOpen}
           className={clsx(
-            'mp-conn-pill min-w-0 max-w-[calc(100%-48px)] !h-7',
+            'mp-conn-pill min-w-0 truncate !h-7',
             connectionPill.className,
           )}
           title={connectionTitle}
@@ -206,6 +207,7 @@ export function StatusBar() {
           )}
         </button>
 
+        {tauriRuntime && isWindowsOS() && <StarOrderReminder compact />}
         <button
           type="button"
           onClick={() => setTheme(isDark ? 'light' : 'dark')}
@@ -321,6 +323,7 @@ export function StatusBar() {
             </>
           )}
 
+          {tauriRuntime && isWindowsOS() && <StarOrderReminder compact={updateState !== 'hidden'} />}
           <span className="tabular-nums whitespace-nowrap text-text-muted px-1">
             {t('redesign.status.dailyReset', { time: resetCountdown })}
           </span>
