@@ -4,6 +4,10 @@ import { buildNotificationPreview } from '@/utils/notificationReport';
 import { dispatchExternalNotification, testExternalNotification, testWeixinNotification } from '@/utils/sendExternalNotification';
 
 const invoke = vi.hoisted(() => vi.fn());
+vi.mock('@/utils/paths', async (original) => ({
+  ...await original<typeof import('@/utils/paths')>(),
+  isTauri: () => true,
+}));
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 vi.mock('@/stores/appStore', () => {
   const pendingTests = new Map();
@@ -49,6 +53,35 @@ it('preserves multiline reminder lines without truncating the complete QQ Markdo
   expect(markdown).toContain('CODE10');
   expect(markdown).toContain('物品1');
   expect(markdown).not.toContain('……');
+});
+
+it('sends Star Orders to the opted-in Weixin session alone or alongside QQ, never to a replacement', async () => {
+  const { setWeixinSession } = await import('@/utils/weixinSession');
+  const wx = { id: 'bound', type: 'clawbotLive' };
+  const send = (withQQ = false) => dispatchExternalNotification(
+    withQQ ? [qq] : [], '星订单', '已刷新', 'run', { starOrder: true, weixinId: wx.id },
+  );
+  invoke.mockClear().mockResolvedValue([]);
+  try {
+    setWeixinSession(wx.id, false);
+    await send();
+    expect(invoke).not.toHaveBeenCalled();
+    setWeixinSession(wx.id, true);
+    await send();
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('send_external_notifications_v2', {
+      configs: [wx], title: '星订单', content: '已刷新',
+    });
+    await send(true);
+    expect(invoke.mock.calls[1][1].configs).toEqual([
+      { ...qq, qqMarkdown: expect.stringContaining('已刷新') }, wx,
+    ]);
+    setWeixinSession('replacement', true);
+    await send();
+    expect(invoke).toHaveBeenCalledTimes(2);
+  } finally {
+    setWeixinSession('');
+    invoke.mockReset();
+  }
 });
 
 it('reports shopping delivery success only for configured channels even when Weixin is enabled', async () => {

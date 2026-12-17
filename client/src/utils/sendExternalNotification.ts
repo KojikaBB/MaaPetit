@@ -1,3 +1,4 @@
+import { command } from '@/services/hostClient';
 import { automaticWeixin, currentWeixin, handleWeixinResult } from '@/utils/weixinSession';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '@/stores/appStore';
@@ -36,11 +37,12 @@ async function deliver(
 
 type DeliveryContext =
   | { report: NotificationReport; delivery: ExternalNotificationDeliverySettings; weixinId?: string }
+  | { starOrder: true; weixinId?: string }
   | { multilineContent: true };
 
-function reportRecipient(source: DeliverySource, context?: DeliveryContext) {
-  // Shopping reminders also use the run source, but have no verified report recipient.
-  if (source !== 'run' || !context || !('report' in context) || !context.weixinId) return null;
+function automaticRecipient(source: DeliverySource, context?: DeliveryContext) {
+  // Reports and Star Orders pin the opted-in recipient. Shopping reminders never do.
+  if (source !== 'run' || !context || !('weixinId' in context) || !context.weixinId) return null;
   const current = automaticWeixin();
   return current?.id === context.weixinId ? current : null;
 }
@@ -50,7 +52,7 @@ function formatMarkdown(
 ) {
   if (context && 'report' in context) return renderQqMarkdown(context.report, context.delivery);
   const secrets = notificationSecrets(configs);
-  const lines = context?.multilineContent ? [title, ...content.split(/\r?\n/)] : [title, content];
+  const lines = context && 'multilineContent' in context && context.multilineContent ? [title, ...content.split(/\r?\n/)] : [title, content];
   return lines.map(line => escapeQqLine(sanitizeNotificationText(line, 256, secrets))).join('\n');
 }
 
@@ -70,7 +72,7 @@ export function dispatchExternalNotification(
       !isChannelLocked(state.lockedSecrets, config.id, storeIdx >= 0 ? storeIdx : index)
     );
   });
-  const wx = reportRecipient(source, context);
+  const wx = automaticRecipient(source, context);
   return deliver(wx ? [...enabledConfigs, wx] : enabledConfigs, source, () => {
     let markdown: string | undefined;
     const channels = enabledConfigs.map((raw) => {
@@ -97,9 +99,9 @@ export function testWeixinNotification(id: string, locale?: string) {
   if (config?.id === id) return testChannel(config, locale);
 }
 
-async function testChannel(config: { id: string; type: string }, locale?: string): Promise<void> {
+async function testChannel(config: { id: string; type: string }, locale?: string) {
   if (useAppStore.getState().notificationDeliveryHistory.pendingTests.has(config.id)) return;
-  await deliver([config], 'test', async () => [
-    await invoke<ChannelDeliveryResult>('test_external_notification_v2', { config, locale }),
+  return deliver([config], 'test', async () => [
+    await command<ChannelDeliveryResult>('test_external_notification_v2', '/notifications/test', { config, locale }),
   ]);
 }

@@ -1,8 +1,9 @@
 import type { OptionValue } from './interface';
+import { isTauri, isWindowsOS } from '@/utils/paths';
 
 export type ExplorationCategory = 'explore' | 'activity' | 'claim';
 
-export const explorationFeatures = [
+export const agentExplorationFeatures = [
   {
     key: 'AssistDialogue',
     category: 'explore' as ExplorationCategory,
@@ -103,19 +104,31 @@ export const explorationFeatures = [
   },
 ] as const;
 
+// Desktop-only preference. Do not send a timer or a mute flag to the MaaFramework pipeline.
+export const canRemindStarOrder = typeof window !== 'undefined' && isTauri() && isWindowsOS();
+export const explorationFeatures = [
+  ...agentExplorationFeatures,
+  ...(canRemindStarOrder ? [{
+    key: 'AssistStarOrder' as const, category: 'claim' as const, defaultValue: false,
+    label: '星订单整点提醒', description: '整点显示铃铛，可单独静音。',
+  }] : []),
+];
+
 export type ExplorationFeature = typeof explorationFeatures[number]['key'];
-export type ExplorationSettings = Record<ExplorationFeature, boolean>;
+export type ExplorationSettings = Record<ExplorationFeature, boolean> & { starOrderMuted?: boolean };
 export const EXPLORATION_INSTANCE_ID = 'maapetit-exploration';
 
 export function normalizeExplorationSettings(
   saved?: Partial<ExplorationSettings>,
   legacy?: Record<string, OptionValue>,
 ): ExplorationSettings {
-  return Object.fromEntries(explorationFeatures.map(({ key, defaultValue }) => {
+  const settings = Object.fromEntries(explorationFeatures.map(({ key, defaultValue }) => {
     const old = legacy?.[key];
     const value = typeof saved?.[key] === 'boolean' ? saved[key]
       : old?.type === 'switch' ? old.value
       : old?.type === 'select' ? old.caseName === 'Yes' : defaultValue;
     return [key, value];
   })) as ExplorationSettings;
+  if (canRemindStarOrder) settings.starOrderMuted = saved?.starOrderMuted === true;
+  return settings;
 }
