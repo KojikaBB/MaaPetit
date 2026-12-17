@@ -60,6 +60,14 @@ async fn schedule(app: AppHandle) {
             continue;
         };
         let _ = app.emit_to("main", "star-order-hour", hour);
+        #[cfg(windows)]
+        let bell = match show_bell(&app).await {
+            Ok(bell) => bell,
+            Err(err) => {
+                log::warn!("Star order bell: {err}");
+                None
+            }
+        };
         if !MUTED.load(Ordering::Relaxed) {
             tauri::async_runtime::spawn_blocking(|| {
                 if let Err(err) = chime::play(70) {
@@ -68,8 +76,10 @@ async fn schedule(app: AppHandle) {
             });
         }
         #[cfg(windows)]
-        if let Err(err) = show_bell(&app).await {
-            log::warn!("Star order bell: {err}");
+        if let Some(bell) = bell {
+            if let Err(err) = follow_game(bell).await {
+                log::warn!("Star order bell: {err}");
+            }
         }
     }
 }
@@ -88,28 +98,53 @@ fn bell_rect(area: super::ScreenRect) -> (i32, i32, u32) {
 }
 
 #[cfg(windows)]
-struct Bell(WebviewWindow);
+struct Bell {
+    window: WebviewWindow,
+    placed: Option<(i32, i32, u32)>,
+}
 
 #[cfg(windows)]
-impl Drop for Bell {
-    fn drop(&mut self) {
-        let _ = self.0.destroy();
+impl Bell {
+    fn place(&mut self, area: super::ScreenRect) -> tauri::Result<()> {
+        let rect = bell_rect(area);
+        if self.placed != Some(rect) {
+            let (x, y, size) = rect;
+            self.window.set_size(tauri::PhysicalSize::new(size, size))?;
+            self.window.set_position(tauri::PhysicalPosition::new(x, y))?;
+            self.placed = Some(rect);
+        }
+        Ok(())
     }
 }
 
 #[cfg(windows)]
-async fn show_bell(app: &AppHandle) -> tauri::Result<()> {
+impl Drop for Bell {
+    fn drop(&mut self) {
+        let _ = self.window.destroy();
+    }
+}
+
+#[cfg(windows)]
+async fn show_bell(app: &AppHandle) -> tauri::Result<Option<Bell>> {
     use super::win32_overlay::{configure_overlay_window, foreground_game_rect, show_no_activate};
-    use tauri::{PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
     // A standalone inline SVG page, only while the game is actually visible.
     if foreground_game_rect().is_none() {
-        return Ok(());
+        return Ok(None);
     }
+    // Start both beats after WebView2 loads, never hold up audio indefinitely.
+    let ready = std::sync::Arc::new(tokio::sync::Notify::new());
+    let loaded = ready.clone();
     let mut builder = WebviewWindowBuilder::new(
         app,
         "star-order-bell",
         WebviewUrl::App("star-order.html".into()),
     )
+    .on_page_load(move |_, payload| {
+        if payload.event() == tauri::webview::PageLoadEvent::Finished {
+            loaded.notify_one();
+        }
+    })
     .title("MaaPetit Star Orders")
     .visible(false)
     .focused(false)
@@ -124,25 +159,36 @@ async fn show_bell(app: &AppHandle) -> tauri::Result<()> {
     if let Ok(data) = maapetit_storage::get_app_data_dir() {
         builder = builder.data_directory(data.join("cache/webview_data"));
     }
-    let bell = Bell(builder.build()?);
-    bell.0.set_ignore_cursor_events(true)?;
-    configure_overlay_window(&bell.0, "star_order", true);
+    let mut bell = Bell { window: builder.build()?, placed: None };
+    bell.window.set_ignore_cursor_events(true)?;
+    configure_overlay_window(&bell.window, "star_order", true);
+    if tokio::time::timeout(Duration::from_secs(2), ready.notified())
+        .await
+        .is_err()
+    {
+        log::warn!("Star order bell load timed out");
+        return Ok(None);
+    }
+    let Some(area) = foreground_game_rect() else {
+        return Ok(None);
+    };
+    bell.place(area)?;
+    if !show_no_activate(&bell.window) {
+        return Ok(None);
+    }
+    bell.window.eval("document.documentElement.classList.add('ringing')")?;
+    Ok(Some(bell))
+}
+
+#[cfg(windows)]
+async fn follow_game(mut bell: Bell) -> tauri::Result<()> {
+    use super::win32_overlay::foreground_game_rect;
     let until = std::time::Instant::now() + Duration::from_secs(20);
-    let mut placed = None;
     while std::time::Instant::now() < until {
         let Some(area) = foreground_game_rect() else {
             break;
         };
-        let rect = bell_rect(area);
-        if placed != Some(rect) {
-            let (x, y, size) = rect;
-            bell.0.set_size(PhysicalSize::new(size, size))?;
-            bell.0.set_position(PhysicalPosition::new(x, y))?;
-            if placed.is_none() {
-                show_no_activate(&bell.0);
-            }
-            placed = Some(rect);
-        }
+        bell.place(area)?;
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     Ok(())

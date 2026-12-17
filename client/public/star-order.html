@@ -5,9 +5,16 @@
 <style>
   html,body { margin:0; overflow:hidden; background:transparent; user-select:none }
   svg { display:block; width:100vw; height:100vh }
-  #bell { transform-origin:32px 17px; animation:ring .75s ease-in-out 2 }
-  @keyframes ring { 0%,100% {transform:rotate(0)} 20%,60% {transform:rotate(-13deg)} 40%,80% {transform:rotate(13deg)} }
-  @media (prefers-reduced-motion:reduce) { #bell { animation:none } }
+  #bell { transform-origin:32px 17px }
+  @media (prefers-reduced-motion:no-preference) {
+    .ringing #bell { animation:ring 1s ease-in-out 2 }
+  }
+  @keyframes ring {
+    0%,70%,100% { transform:rotate(0) }
+    14% { transform:rotate(-16deg) }
+    36% { transform:rotate(13deg) }
+    55% { transform:rotate(-5deg) }
+  }
 </style>
 <svg viewBox="0 0 64 64" role="img" aria-label="星订单已刷新" xmlns="http://www.w3.org/2000/svg">
   <circle cx="32" cy="33" r="29" fill="#30271d" fill-opacity=".42"/>
