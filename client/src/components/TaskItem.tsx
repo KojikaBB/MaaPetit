@@ -59,7 +59,12 @@ import { maaService } from '@/services/maaService';
 import { useResolvedContent } from '@/services/contentResolver';
 import { generateTaskPipelineOverride } from '@/utils';
 import { validateInstanceInputOptions } from '@/utils/inputOptionValidation';
+import { movementStepsSummary } from '@/utils/movementSteps';
 import { OptionEditor, SwitchGrid, switchHasNestedOptions } from './OptionEditor';
+import {
+  isOptionModifiedFromDefault,
+  splitPrimaryAndAdvancedOptions,
+} from '@/utils/optionHelpers';
 import { ContextMenu, useContextMenu } from './ContextMenu';
 import { Tooltip } from './ui/Tooltip';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -395,50 +400,70 @@ function OptionListRenderer({
   const { t } = useTranslation();
   const langKey = getInterfaceLangKey(language);
 
+  const [advancedExpanded, setAdvancedExpanded] = useState(false);
+
   // 获取选项定义（支持 MXU 特殊任务）
-  const getOptionDef = (optionKey: string) => {
-    const isMxuOption = optionKey.startsWith('__MXU_');
-    return isMxuOption ? findMxuOptionByKey(optionKey) : projectInterface?.option?.[optionKey];
-  };
+  const getOptionDef = useCallback(
+    (optionKey: string) => {
+      const isMxuOption = optionKey.startsWith('__MXU_');
+      return isMxuOption ? findMxuOptionByKey(optionKey) : projectInterface?.option?.[optionKey];
+    },
+    [projectInterface?.option],
+  );
+
+  // 按 advanced 标记拆分常用项与高级项
+  const { primaryKeys, advancedKeys } = useMemo(
+    () => splitPrimaryAndAdvancedOptions(optionKeys, getOptionDef),
+    [optionKeys, getOptionDef],
+  );
 
   // 将选项分组：连续 5 个以上无子选项的 switch 合并为网格
-  const groups = useMemo(() => {
-    const result: OptionGroup[] = [];
-    let currentSwitchGroup: string[] = [];
+  const buildGroups = useCallback(
+    (keys: string[]): OptionGroup[] => {
+      const result: OptionGroup[] = [];
+      let currentSwitchGroup: string[] = [];
 
-    const flushSwitchGroup = () => {
-      if (currentSwitchGroup.length > 4) {
-        // 超过 4 个，使用网格
-        result.push({ type: 'switchGrid', optionKeys: [...currentSwitchGroup] });
-      } else {
-        // 4 个及以下，单独渲染
-        for (const key of currentSwitchGroup) {
-          result.push({ type: 'single', optionKey: key });
+      const flushSwitchGroup = () => {
+        if (currentSwitchGroup.length > 4) {
+          result.push({ type: 'switchGrid', optionKeys: [...currentSwitchGroup] });
+        } else {
+          for (const key of currentSwitchGroup) {
+            result.push({ type: 'single', optionKey: key });
+          }
+        }
+        currentSwitchGroup = [];
+      };
+
+      for (const optionKey of keys) {
+        const optionDef = getOptionDef(optionKey);
+        const isSimpleSwitch = optionDef?.type === 'switch' && !switchHasNestedOptions(optionDef);
+
+        if (isSimpleSwitch) {
+          currentSwitchGroup.push(optionKey);
+        } else {
+          flushSwitchGroup();
+          result.push({ type: 'single', optionKey });
         }
       }
-      currentSwitchGroup = [];
-    };
 
-    for (const optionKey of optionKeys) {
-      const optionDef = getOptionDef(optionKey);
+      flushSwitchGroup();
+      return result;
+    },
+    [getOptionDef],
+  );
 
-      // 判断是否为无子选项的 switch
-      const isSimpleSwitch = optionDef?.type === 'switch' && !switchHasNestedOptions(optionDef);
+  const primaryGroups = useMemo(() => buildGroups(primaryKeys), [buildGroups, primaryKeys]);
+  const advancedGroups = useMemo(() => buildGroups(advancedKeys), [buildGroups, advancedKeys]);
 
-      if (isSimpleSwitch) {
-        currentSwitchGroup.push(optionKey);
-      } else {
-        // 非 switch 或有子选项，先刷新当前 switch 组
-        flushSwitchGroup();
-        result.push({ type: 'single', optionKey });
-      }
-    }
-
-    // 处理末尾的 switch 组
-    flushSwitchGroup();
-
-    return result;
-  }, [optionKeys, projectInterface?.option]);
+  const advancedModifiedCount = useMemo(
+    () =>
+      advancedKeys.reduce(
+        (count, key) =>
+          count + (isOptionModifiedFromDefault(getOptionDef(key), optionValues[key]) ? 1 : 0),
+        0,
+      ),
+    [advancedKeys, getOptionDef, optionValues],
+  );
 
   // 构建 SwitchGrid 的数据
   const buildSwitchGridItems = (keys: string[]) => {
@@ -474,64 +499,100 @@ function OptionListRenderer({
     });
   };
 
-  return (
-    <div className="divide-y divide-border [&>*]:py-3 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
-      {groups.map((group, index) => {
-        if (group.type === 'switchGrid') {
-          return (
-            <SwitchGrid
-              key={`grid-${index}`}
-              instanceId={instanceId}
-              taskId={taskId}
-              items={buildSwitchGridItems(group.optionKeys)}
-              disabled={disabled}
-            />
-          );
-        }
-        const optionDef = getOptionDef(group.optionKey);
-        const optionControllerIncompatible = isOptionControllerIncompatible(
-          optionDef,
-          currentControllerName,
-        );
-        const optionResourceIncompatible = isOptionResourceIncompatible(
-          optionDef,
-          currentResourceName,
-        );
-        const optionIncompatible = optionControllerIncompatible || optionResourceIncompatible;
-        const parentIncompatibilityReason = optionControllerIncompatible
-          ? 'controller'
-          : optionResourceIncompatible
-            ? 'resource'
-            : undefined;
-        const customStopOverrideKey =
-          group.optionKey === 'CoastalFishing_MaxCatches'
-            ? 'CoastalFishing_CustomStop'
-            : group.optionKey === 'InlandLakeFishing_MaxCatches'
-              ? 'InlandLakeFishing_CustomStop'
-              : null;
-        const customStopVal = customStopOverrideKey ? optionValues[customStopOverrideKey] : undefined;
-        const isOverriddenByCustomStop =
-          customStopVal?.type === 'switch' && customStopVal.value === true;
-        const inactiveHint = isOverriddenByCustomStop
-          ? {
-              label: t('optionEditor.overriddenByCustomStopLabel'),
-              description: t('optionEditor.overriddenByCustomStopDesc'),
-            }
-          : undefined;
+  const renderGroupList = (groupList: OptionGroup[], keyPrefix: string) =>
+    groupList.map((group, index) => {
+      if (group.type === 'switchGrid') {
         return (
-          <OptionEditor
-            key={group.optionKey}
+          <SwitchGrid
+            key={`${keyPrefix}-grid-${index}`}
             instanceId={instanceId}
             taskId={taskId}
-            optionKey={group.optionKey}
-            value={optionValues[group.optionKey]}
-            disabled={disabled || optionIncompatible}
-            controllerIncompatible={optionIncompatible}
-            parentIncompatibilityReason={parentIncompatibilityReason}
-            inactiveHint={inactiveHint}
+            items={buildSwitchGridItems(group.optionKeys)}
+            disabled={disabled}
           />
         );
-      })}
+      }
+      const optionDef = getOptionDef(group.optionKey);
+      const optionControllerIncompatible = isOptionControllerIncompatible(
+        optionDef,
+        currentControllerName,
+      );
+      const optionResourceIncompatible = isOptionResourceIncompatible(
+        optionDef,
+        currentResourceName,
+      );
+      const optionIncompatible = optionControllerIncompatible || optionResourceIncompatible;
+      const parentIncompatibilityReason = optionControllerIncompatible
+        ? 'controller'
+        : optionResourceIncompatible
+          ? 'resource'
+          : undefined;
+      const customStopOverrideKey =
+        group.optionKey === 'CoastalFishing_MaxCatches'
+          ? 'CoastalFishing_CustomStop'
+          : group.optionKey === 'InlandLakeFishing_MaxCatches'
+            ? 'InlandLakeFishing_CustomStop'
+            : null;
+      const customStopVal = customStopOverrideKey ? optionValues[customStopOverrideKey] : undefined;
+      const isOverriddenByCustomStop =
+        customStopVal?.type === 'switch' && customStopVal.value === true;
+      const inactiveHint = isOverriddenByCustomStop
+        ? {
+            label: t('optionEditor.overriddenByCustomStopLabel'),
+            description: t('optionEditor.overriddenByCustomStopDesc'),
+          }
+        : undefined;
+      return (
+        <OptionEditor
+          key={group.optionKey}
+          instanceId={instanceId}
+          taskId={taskId}
+          optionKey={group.optionKey}
+          value={optionValues[group.optionKey]}
+          disabled={disabled || optionIncompatible}
+          controllerIncompatible={optionIncompatible}
+          parentIncompatibilityReason={parentIncompatibilityReason}
+          inactiveHint={inactiveHint}
+        />
+      );
+    });
+
+  return (
+    <div className="divide-y divide-border [&>*]:py-3 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
+      {renderGroupList(primaryGroups, 'primary')}
+      {advancedKeys.length > 0 && (
+        <div className="pt-3">
+          <button
+            type="button"
+            onClick={() => setAdvancedExpanded((prev) => !prev)}
+            aria-expanded={advancedExpanded}
+            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-border/80 bg-bg-secondary/50 hover:bg-bg-hover/70 text-text-secondary hover:text-text-primary transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-1.5 text-[12px] font-medium">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-text-muted" />
+              <span>{t('optionEditor.advancedOptions')}</span>
+              <span className="text-[11px] font-normal text-text-muted">
+                ({advancedKeys.length})
+              </span>
+              {advancedModifiedCount > 0 && (
+                <span className="ml-1 px-1.5 py-0.5 rounded-full text-[11px] font-medium bg-accent/15 text-accent">
+                  {t('optionEditor.advancedModifiedCount', { count: advancedModifiedCount })}
+                </span>
+              )}
+            </span>
+            {advancedExpanded ? (
+              <ChevronDown className="w-4 h-4 text-text-muted shrink-0" />
+            ) : (
+              <ChevronRight className="w-4 h-4 text-text-muted shrink-0" />
+            )}
+          </button>
+          {advancedExpanded && (
+            <div className="mt-3 pl-2.5 border-l-2 border-border/70 divide-y divide-border [&>*]:py-3 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
+              {renderGroupList(advancedGroups, 'advanced')}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -546,13 +607,18 @@ export function TaskItem({
   const account = useAccountStateStore((s) => s.data);
   const accountError = useAccountStateStore((s) => s.error);
   const crownTarget = crownTargetStars(task.optionValues);
+  const { t } = useTranslation();
   const completedPeriod = periodCompleted(account, task.taskName, crownTarget);
   const progress = task.taskName === 'crown' ? crownProgress(account) : null;
-  const crownStatus = completedPeriod ? '已完成'
-    : task.enabled || task.runOnce ? (progress && progress.stars >= crownTarget ? '待领奖' : '将挑战')
-    : '未勾选';
+  const crownStatus = completedPeriod
+    ? t('taskItem.crownCompleted')
+    : task.enabled || task.runOnce
+      ? progress && progress.stars >= crownTarget
+        ? t('taskItem.crownClaimable')
+        : t('taskItem.crownPending')
+      : t('taskItem.crownDisabled');
   const periodLabel = progress
-    ? `本期 ${progress.stars}/${progress.total} 星 · ${crownStatus}`
+    ? t('taskItem.crownSummary', { stars: progress.stars, total: progress.total, status: crownStatus })
     : periodTaskLabel(task.taskName, completedPeriod, Boolean(task.enabled || task.runOnce));
   const isRedeemTask = task.taskName === 'redeem_codes';
   const redeemData = useRedeemCodesStore((s) => (isRedeemTask ? s.data : null));
@@ -569,7 +635,6 @@ export function TaskItem({
     const opt = task.optionValues?.Redeem_Codes;
     return opt?.type === 'input' ? String(opt.values?.codes ?? '') : '';
   }, [isRedeemTask, task.optionValues]);
-  const { t } = useTranslation();
   const redeemBadge = useMemo(() => {
     if (!isRedeemTask || !redeemSummary || redeemSummary.activeTotal === 0) return null;
     const selectedAcc = redeemData?.accounts.find((a) => a.key === redeemData.selected_key);
@@ -946,13 +1011,20 @@ export function TaskItem({
         if (firstInput) {
           const inputValue = inputValues[firstInput.name] || firstInput.default || '';
           if (inputValue) {
+            let previewValue = inputValue;
+            if (firstInput.input_type === 'movement_steps') {
+              const summary = movementStepsSummary(inputValue);
+              previewValue = summary
+                ? t('movementSteps.summary', summary)
+                : t('optionEditor.inputFormatError');
+            }
             previews.push({
               key: optionKey,
               label: optionLabel,
               value:
                 isPasswordInput(firstInput) || isSealedSecretValue(inputValue)
                   ? '••••'
-                  : inputValue,
+                  : previewValue,
               type: 'input',
             });
           }
@@ -1357,13 +1429,13 @@ export function TaskItem({
                     className="shrink-0 text-[11px] text-text-muted rounded-md bg-bg-panel px-1.5 py-0.5"
                     title={
                       accountError
-                        ? `账号状态读取失败：${accountError}`
+                        ? t('taskItem.accountStateFailed', { error: accountError })
                         : completedPeriod
-                          ? '保留勾选，当前周期自动跳过；下个周期自动恢复。'
-                          : '执行前会再次读取账号状态。'
+                          ? t('taskItem.accountSkipHint')
+                          : t('taskItem.accountRecheckHint')
                     }
                   >
-                    {accountError ? '状态读取失败' : periodLabel}
+                    {accountError ? t('taskItem.accountStateFailedShort') : periodLabel}
                   </span>
                 )}
                 {redeemBadge && (
@@ -1715,13 +1787,13 @@ export function TaskItem({
                     className="shrink-0 text-[11px] text-text-muted rounded-md bg-bg-panel px-1.5 py-0.5"
                     title={
                       accountError
-                        ? `账号状态读取失败：${accountError}`
+                        ? t('taskItem.accountStateFailed', { error: accountError })
                         : completedPeriod
-                          ? '保留勾选，当前周期自动跳过；下个周期自动恢复。'
-                          : '执行前会再次读取账号状态。'
+                          ? t('taskItem.accountSkipHint')
+                          : t('taskItem.accountRecheckHint')
                     }
                   >
-                    {accountError ? '状态读取失败' : periodLabel}
+                    {accountError ? t('taskItem.accountStateFailedShort') : periodLabel}
                   </span>
                 )}
                 {redeemBadge && (
@@ -1793,8 +1865,8 @@ export function TaskItem({
                 </span>
                 {periodLabel && (
                   <span className="shrink-0 text-[11px] text-text-muted rounded-lg bg-bg-tertiary px-1.5 py-0.5"
-                    title={accountError ? `账号状态读取失败：${accountError}` : completedPeriod ? "保留勾选，当前周期自动跳过；下个周期自动恢复。" : "执行前会再次读取账号状态。"}>
-                    {accountError ? "状态读取失败" : periodLabel}
+                    title={accountError ? t('taskItem.accountStateFailed', { error: accountError }) : completedPeriod ? t('taskItem.accountSkipHint') : t('taskItem.accountRecheckHint')}>
+                    {accountError ? t('taskItem.accountStateFailedShort') : periodLabel}
                   </span>
                 )}
                 {redeemBadge && (
@@ -2215,7 +2287,7 @@ export function TaskDetailPanel({
               </div>
               <p className="text-[13px] text-text-secondary truncate mt-0.5 max-w-[64ch]">
                 {!canEditOptions
-                  ? '运行期间参数只读，停止后可修改'
+                  ? t('taskItem.readonlyWhileRunning')
                   : plainDescription ||
                     (task.customName
                       ? originalLabel
@@ -2274,7 +2346,7 @@ export function TaskDetailPanel({
         {isInstanceRunning && runProgress && (
           isMobile ? (
             <div className="py-2.5 border-y border-border min-w-0">
-              <div className="text-[12px] text-text-muted">当前环节</div>
+              <div className="text-[12px] text-text-muted">{t('taskItem.currentStep')}</div>
               <div className="text-[14px] font-semibold text-text-primary truncate mt-1">
                 {latestLogMessage ||
                   (taskRunStatus !== 'idle' ? t(`taskItem.status.${taskRunStatus}`) : displayName)}
@@ -2283,20 +2355,20 @@ export function TaskDetailPanel({
           ) : (
             <div className="grid grid-cols-2 @[440px]:grid-cols-3 gap-4 py-3.5 border-y border-border">
               <div className="min-w-0">
-                <div className="text-[12px] text-text-muted">当前环节</div>
+                <div className="text-[12px] text-text-muted">{t('taskItem.currentStep')}</div>
                 <div className="text-[14px] font-semibold text-text-primary truncate mt-1">
                   {latestLogMessage ||
                     (taskRunStatus !== 'idle' ? t(`taskItem.status.${taskRunStatus}`) : displayName)}
                 </div>
               </div>
               <div className="min-w-0">
-                <div className="text-[12px] text-text-muted">队列进度</div>
+                <div className="text-[12px] text-text-muted">{t('taskItem.queueProgress')}</div>
                 <div className="text-[15px] font-semibold text-text-primary tabular-nums mt-1">
-                  第 {runProgress.currentIndex} / {runProgress.total} 项
+                  {t('taskItem.queueProgressValue', { current: runProgress.currentIndex, total: runProgress.total })}
                 </div>
               </div>
               <div className="min-w-0">
-                <div className="text-[12px] text-text-muted">已运行时长</div>
+                <div className="text-[12px] text-text-muted">{t('taskItem.elapsedDuration')}</div>
                 <div className="text-[15px] font-semibold font-mono text-text-primary tabular-nums mt-1">
                   {elapsedLabel}
                 </div>
@@ -2334,7 +2406,7 @@ export function TaskDetailPanel({
           !hasDescription && (
             <div className="rounded-[8px] border border-border bg-bg-elevated px-4 py-5 text-center space-y-1">
               <p className="text-[13px] font-semibold text-text-primary">
-                {displayName} · 无额外参数
+                {t('taskItem.noExtraParams', { name: displayName })}
               </p>
               <p className="text-xs text-text-muted">{t('redesign.task.noOptions')}</p>
             </div>

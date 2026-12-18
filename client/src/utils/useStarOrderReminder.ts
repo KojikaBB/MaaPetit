@@ -5,10 +5,16 @@ import i18n from '@/i18n';
 import { useExplorationStore } from '@/services/explorationService';
 import { useAppStore } from '@/stores/appStore';
 import { canRemindStarOrder } from '@/types/exploration';
-import { getConfiguredExternalNotificationConfigs } from './notificationConfig';
-import { dispatchExternalNotification } from './sendExternalNotification';
-import { automaticWeixin } from './weixinSession';
+import { beginSubscriptionNotification } from '@/components/app/subscriptionNotifications/subscriptionNotification';
 import { loggers } from './logger';
+
+function canSend(hour: number) {
+  const ageMs = Date.now() - hour * 3_600_000;
+  const state = useAppStore.getState();
+  return Number.isInteger(hour) && ageMs >= 0 && ageMs < 60_000 &&
+    useExplorationStore.getState().enabled && state.explorationSettings.AssistStarOrder &&
+    state.externalNotification.delivery.enable;
+}
 
 // The F9 preference stays enabled while a task temporarily owns the game window.
 export function useStarOrderReminder() {
@@ -20,22 +26,23 @@ export function useStarOrderReminder() {
   useEffect(() => {
     if (!canRemindStarOrder) return;
     const unlisten = listen<number>('star-order-hour', async ({ payload: hour }) => {
-      // Match the native timer's first-minute window after a WebView stall or resume.
-      const ageMs = Date.now() - hour * 3_600_000;
-      if (!Number.isInteger(hour) || ageMs < 0 || ageMs >= 60_000) return;
-      const state = useAppStore.getState();
-      if (!useExplorationStore.getState().enabled || !state.explorationSettings.AssistStarOrder) return;
-      if (!state.externalNotification.delivery.enable) return;
-      const channels = getConfiguredExternalNotificationConfigs(state.externalNotification);
-      const weixinId = automaticWeixin()?.id;
-      if (!channels.length && !weixinId) return;
-      await dispatchExternalNotification(
-        channels,
-        i18n.t('residentAssist.features.AssistStarOrder.title'),
-        i18n.t('residentAssist.features.AssistStarOrder.message'),
-        'run',
-        { starOrder: true, weixinId },
-      );
+      if (!canSend(hour)) return;
+      try {
+        const plan = await beginSubscriptionNotification('starOrder');
+        if (!plan) return;
+        try {
+          // F9 may have changed or the first minute elapsed during the host call.
+          if (!canSend(hour)) return;
+          await plan.submit(
+            i18n.t('residentAssist.features.AssistStarOrder.title'),
+            i18n.t('residentAssist.features.AssistStarOrder.message'),
+          );
+        } finally {
+          await plan.cancel();
+        }
+      } catch {
+        loggers.app.warn('Star order notification request failed');
+      }
     });
     return () => { void unlisten.then(detach => detach()); };
   }, []);

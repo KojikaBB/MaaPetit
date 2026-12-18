@@ -29,7 +29,12 @@ from maapetit.agent.tree_chopping_line import (
 )
 from maapetit.agent.tree_chopping_vision import PLAYER_TILE_CENTER_XY, TreeChoppingVision
 
-from .test_tree_chopping import _VirtualTileWorld, _assert_each_spur_chopped_once_facing_it, _install_swing_recorder
+from .test_tree_chopping import (
+    _VirtualTileWorld,
+    _assert_each_spur_chopped_once_facing_it,
+    _install_swing_recorder,
+    _road_with_a_task_tile_every_third_row,
+)
 
 OX, OY = PLAYER_TILE_CENTER_XY
 
@@ -528,7 +533,7 @@ class LineRouteLoopTests(unittest.TestCase):
     def setUp(self) -> None:
         self.vision = TreeChoppingVision()
 
-    def _run(self, world: _VirtualTileWorld) -> TreeChoppingResult:
+    def _run(self, world: _VirtualTileWorld, *, max_steps_without_tree: int = 200) -> TreeChoppingResult:
         with _patched_camera(world):
             return run_tree_chopping_loop(
                 world,
@@ -538,7 +543,7 @@ class LineRouteLoopTests(unittest.TestCase):
                 line_detector="cv",
                 chop_hits=3,
                 walk_step_s=0.22,
-                max_grid_steps=200,
+                max_steps_without_tree=max_steps_without_tree,
             )
 
     def _assert_done(self, res: TreeChoppingResult, world: _VirtualTileWorld, trees: int, end_xy) -> None:
@@ -621,6 +626,26 @@ class LineRouteLoopTests(unittest.TestCase):
         self._assert_done(res, world, 5, (0, -9))
         self.assertEqual(world.swings, 16)
         self.assertTrue(any("没有树" in m for m in world.logs), world.logs)
+
+    def test_step_budget_starts_over_at_every_tree_so_a_long_route_is_walked_to_its_end(self) -> None:
+        # Live 12-17 run: one 600-step budget for the whole run stopped it at its 205th tree, mid-route.
+        cells, spur_to_tree = _road_with_a_task_tile_every_third_row(24)
+        world = _line_world(cells, spur_to_tree)
+        res = self._run(world, max_steps_without_tree=10)
+        self._assert_done(res, world, 8, (0, -24))
+        self.assertGreater(res.grid_steps, 30)  # Three budgets' worth of steps in all.
+
+    def test_task_tiles_without_trees_do_not_start_the_step_budget_over(self) -> None:
+        # Only a tree coming down counts: a loop road walked round again, its trees already down, has to stop.
+        cells, _ = _road_with_a_task_tile_every_third_row(40)
+        world = _line_world(cells, {}, swing_lunge_cells=0.45, trunk_radius_cells=1.4)
+        res = self._run(world, max_steps_without_tree=10)
+        self.assertEqual(
+            (res.succeeded, res.stop_reason, res.trees_chopped, res.grid_steps),
+            (False, "steps_without_tree", 0, 10),
+        )
+        self.assertGreaterEqual(sum("没有树" in m for m in world.logs), 2, world.logs)
+        self.assertIn("连续 10 步没有砍到树", world.logs[-1])
 
     def test_camera_turning_by_itself_and_a_fast_gliding_walk_stay_on_the_line(self) -> None:
         cases = (
@@ -795,7 +820,7 @@ class LineRouteLoopTests(unittest.TestCase):
         with _patched_camera(world):
             return run_tree_chopping_loop(
                 world, world, self.vision, route_style="line", chop_hold_s=3.5, walk_step_s=0.22,
-                max_grid_steps=200, **kwargs,
+                max_steps_without_tree=200, **kwargs,
             )
 
     def test_one_long_press_gives_every_tree_four_swings(self) -> None:
@@ -826,7 +851,7 @@ class LineRouteLoopTests(unittest.TestCase):
             return (True, 1, frame)
 
         world.click_mouse = _click  # type: ignore[method-assign]
-        with patch("maapetit.agent.action.tree_chopping_controls.perform_safe_eat", side_effect=_fake_safe_eat):
+        with patch("maapetit.agent.stamina.engine.perform_safe_eat", side_effect=_fake_safe_eat):
             res = self._run_held(world, auto_eat=True)
         self._assert_done(res, world, 1, (0, -5))
         self.assertEqual(res.food_eaten, 1)
@@ -911,7 +936,7 @@ class SunHoursOptionTests(unittest.TestCase):
         cases = {c["name"]: c for c in task_cfg["option"]["TreeChopping_Route"]["cases"]}
         self.assertEqual(
             cases["line"]["option"],
-            ["TreeChopping_LineDetector", "TreeChopping_SunHours", "TreeChopping_ChopHold", "TreeChopping_AutoEat"],
+            ["TreeChopping_SunHours", "TreeChopping_ChopHold", "TreeChopping_AutoEat"],
         )
         opt = task_cfg["option"]["TreeChopping_SunHours"]
         defaults = [(i["name"], i["default"]) for i in opt["inputs"]]
@@ -929,28 +954,19 @@ class SunHoursOptionTests(unittest.TestCase):
 
 
 class AiLineDetectorOptionTests(unittest.TestCase):
-    def test_line_detector_option_and_i18n_wiring(self) -> None:
+    def test_line_detector_defaults_to_ai_without_ui_toggle(self) -> None:
         import json
         from pathlib import Path
 
         root = Path(__file__).resolve().parents[1]
         task_cfg = json.loads((root / "tasks" / "TreeChopping.json").read_text(encoding="utf-8"))
-        opt = task_cfg["option"]["TreeChopping_LineDetector"]
-        self.assertEqual(opt["type"], "select")
-        self.assertEqual(opt["default_case"], "ai")
-        cases = {c["name"]: c for c in opt["cases"]}
-        self.assertEqual(
-            cases["cv"]["pipeline_override"]["MaaPetit_TreeChopping"]["custom_action_param"],
-            {"line_detector": "cv"},
-        )
-        self.assertEqual(
-            cases["ai"]["pipeline_override"]["MaaPetit_TreeChopping"]["custom_action_param"],
-            {"line_detector": "ai"},
-        )
-        for lang in ("zh_cn", "en_us"):
+        self.assertNotIn("TreeChopping_LineDetector", task_cfg["option"])
+        common = json.loads((root / "resource" / "pipeline" / "common.json").read_text(encoding="utf-8-sig"))
+        self.assertEqual(common["MaaPetit_TreeChopping"]["custom_action_param"]["line_detector"], "ai")
+        for lang in ("zh_cn", "en_us", "vi_vn"):
             i18n = json.loads((root / "resource" / "i18n" / f"{lang}.json").read_text(encoding="utf-8"))
             for key in ("label", "description", "case.cv", "case.ai"):
-                self.assertIn(f"option.TreeChopping_LineDetector.{key}", i18n)
+                self.assertNotIn(f"option.TreeChopping_LineDetector.{key}", i18n)
 
     def test_ai_line_segmenter_isolated_from_cv_cache_and_resets_cleanly(self) -> None:
         from maapetit.agent.inland_ai import InlandSegResult

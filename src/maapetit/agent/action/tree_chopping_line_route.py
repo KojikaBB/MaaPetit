@@ -17,8 +17,8 @@ from typing import Any, assert_never
 from maapetit.agent.coastal_samples import CoastalSampleCollector
 from maapetit.agent.daily.exploration import DialogueDetector, PickupDetector
 from maapetit.agent.daily.runtime import Runtime
-from maapetit.agent.fishing_vision import dismiss_fishing_blocking_popup
-from maapetit.agent.food_vision import FoodVision
+from maapetit.agent.ui_overlays import dismiss_blocking_popup as dismiss_fishing_blocking_popup
+from maapetit.agent.stamina import FoodVision
 from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation.controller import ForegroundInput, relative_camera
 from maapetit.agent.navigation.line_route import (
@@ -159,7 +159,7 @@ def run_line_route(
     auto_eat: bool = True,
     align_camera: bool = True,
     max_trees: int = tc.DEFAULT_MAX_TREES,
-    max_grid_steps: int = tc.DEFAULT_MAX_GRID_STEPS,
+    max_steps_without_tree: int = tc.DEFAULT_MAX_STEPS_WITHOUT_TREE,
     food_vision: FoodVision | None = None,
     pickup_detector: PickupDetector | None = None,
     dialogue_detector: DialogueDetector | None = None,
@@ -175,9 +175,7 @@ def run_line_route(
     `sunrise_h` / `sunset_h`: the player's in-game daylight setting (气象钟 → 日照, server time).
     """
     f_vision = (
-        FoodVision(
-            horizontal_scale_fn=lambda: getattr(runtime, "capture_horizontal_scale", 1.0)
-        )
+        FoodVision(runtime=runtime)
         if food_vision is None
         else food_vision
     )
@@ -304,7 +302,8 @@ def run_line_route(
         loop_idx = 0
         tc._reset_trace_sequence()
         tree_cap = max(0, int(max_trees))
-        step_cap = max(1, int(max_grid_steps))
+        step_budget = max(1, int(max_steps_without_tree))
+        last_tree_step = 0  # `nav.grid_steps` when the last tree came down: the step budget counts from there.
 
         def _finish_tree(outcome: str) -> TreeChoppingResult | None:
             if outcome == "vitality_exhausted":
@@ -315,7 +314,7 @@ def run_line_route(
                 return TreeChoppingResult(True, trees_chopped, nav.grid_steps, food_eaten, "max_trees_reached")
             return None
 
-        while nav.grid_steps < step_cap and not runtime.stopped:
+        while nav.grid_steps - last_tree_step < step_budget and not runtime.stopped:
             t_loop = time.perf_counter()
             probe, chain_before, light = nav.consume_step_context()
             frame = runtime.capture()
@@ -352,7 +351,7 @@ def run_line_route(
             )
             food_eaten += eaten_now
             if not ok_stam:
-                return TreeChoppingResult(True, trees_chopped, nav.grid_steps, food_eaten, "no_stamina")
+                return TreeChoppingResult.stamina_stop(f_vision, trees_chopped, nav.grid_steps, food_eaten)
             if frame is None:
                 continue
 
@@ -462,7 +461,7 @@ def run_line_route(
                 )
                 food_eaten += eaten_spur
                 if outcome == "no_stamina":
-                    return TreeChoppingResult(True, trees_chopped, nav.grid_steps, food_eaten, "no_stamina")
+                    return TreeChoppingResult.stamina_stop(f_vision, trees_chopped, nav.grid_steps, food_eaten)
                 if outcome == "axe_lost":
                     return TreeChoppingResult(False, trees_chopped, nav.grid_steps, food_eaten, "axe_equip_failed")
                 if outcome == "stopped":
@@ -507,6 +506,7 @@ def run_line_route(
                 if outcome == "no_tree":
                     runtime.log(f"{side_zh[:2]}这块任务点旁没有树（挥第一斧时角色被带离了白线），已跳过并记住此处。")
                     continue
+                last_tree_step = nav.grid_steps
                 runtime.log(
                     f"已完成第 {trees_chopped} 处砍树点（{side_zh} 进站{tc.chop_done_zh(chop_hits, chop_hold_s)} + 长按拾取）。"
                 )
@@ -545,8 +545,7 @@ def run_line_route(
 
         if runtime.stopped:
             return TreeChoppingResult(False, trees_chopped, nav.grid_steps, food_eaten, "stopped")
-        runtime.log(f"已达到单趟最大步数保护上限（{step_cap} 步），自动砍树停止（共完成 {trees_chopped} 处砍树点）。")
-        return TreeChoppingResult(True, trees_chopped, nav.grid_steps, food_eaten, "max_steps_reached")
+        return tc._steps_without_tree_stop(runtime, step_budget, trees_chopped, nav.grid_steps, food_eaten)
     except tc.NavigationError:
         if runtime.stopped:
             tc._log_stopped_summary(runtime, trees_chopped)

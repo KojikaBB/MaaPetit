@@ -37,12 +37,11 @@ async function deliver(
 
 type DeliveryContext =
   | { report: NotificationReport; delivery: ExternalNotificationDeliverySettings; weixinId?: string }
-  | { starOrder: true; weixinId?: string }
   | { multilineContent: true };
 
-function automaticRecipient(source: DeliverySource, context?: DeliveryContext) {
-  // Reports and Star Orders pin the opted-in recipient. Shopping reminders never do.
-  if (source !== 'run' || !context || !('weixinId' in context) || !context.weixinId) return null;
+function reportRecipient(source: DeliverySource, context?: DeliveryContext) {
+  // Shopping reminders also use the run source, but have no verified report recipient.
+  if (source !== 'run' || !context || !('report' in context) || !context.weixinId) return null;
   const current = automaticWeixin();
   return current?.id === context.weixinId ? current : null;
 }
@@ -52,7 +51,7 @@ function formatMarkdown(
 ) {
   if (context && 'report' in context) return renderQqMarkdown(context.report, context.delivery);
   const secrets = notificationSecrets(configs);
-  const lines = context && 'multilineContent' in context && context.multilineContent ? [title, ...content.split(/\r?\n/)] : [title, content];
+  const lines = context?.multilineContent ? [title, ...content.split(/\r?\n/)] : [title, content];
   return lines.map(line => escapeQqLine(sanitizeNotificationText(line, 256, secrets))).join('\n');
 }
 
@@ -72,7 +71,7 @@ export function dispatchExternalNotification(
       !isChannelLocked(state.lockedSecrets, config.id, storeIdx >= 0 ? storeIdx : index)
     );
   });
-  const wx = automaticRecipient(source, context);
+  const wx = reportRecipient(source, context);
   return deliver(wx ? [...enabledConfigs, wx] : enabledConfigs, source, () => {
     let markdown: string | undefined;
     const channels = enabledConfigs.map((raw) => {
@@ -99,8 +98,19 @@ export function testWeixinNotification(id: string, locale?: string) {
   if (config?.id === id) return testChannel(config, locale);
 }
 
+const TEST_CLICK_WINDOW_MS = 750;
+const recentTestClicks = new Map<string, number>();
+
 async function testChannel(config: { id: string; type: string }, locale?: string) {
-  if (useAppStore.getState().notificationDeliveryHistory.pendingTests.has(config.id)) return;
+  const now = performance.now();
+  for (const [id, until] of recentTestClicks) {
+    if (until <= now) recentTestClicks.delete(id);
+  }
+  const id = JSON.stringify([config.type, config.id]);
+  if (recentTestClicks.has(id) || useAppStore.getState().notificationDeliveryHistory.pendingTests.has(config.id)) return;
+
+  // A fast receipt can clear the in-flight state before the second click arrives.
+  recentTestClicks.set(id, now + TEST_CLICK_WINDOW_MS);
   return deliver([config], 'test', async () => [
     await command<ChannelDeliveryResult>('test_external_notification_v2', '/notifications/test', { config, locale }),
   ]);
