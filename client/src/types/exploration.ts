@@ -120,6 +120,10 @@ export type ExplorationFeature = typeof explorationFeatures[number]['key'];
 export type ExplorationSettings = Record<ExplorationFeature, boolean> & { starOrderMuted?: boolean };
 export const EXPLORATION_INSTANCE_ID = 'maapetit-exploration';
 
+export function hasAgentExploration(settings: ExplorationSettings): boolean {
+  return agentExplorationFeatures.some(({ key }) => settings[key]);
+}
+
 export function normalizeExplorationSettings(
   saved?: Partial<ExplorationSettings>,
   legacy?: Record<string, OptionValue>,

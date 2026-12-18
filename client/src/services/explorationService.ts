@@ -1,7 +1,12 @@
 import { create } from 'zustand';
 import { toast } from 'sonner';
 import { useAppStore } from '@/stores/appStore';
-import { EXPLORATION_INSTANCE_ID as instanceId, agentExplorationFeatures, canRemindStarOrder } from '@/types/exploration';
+import {
+  EXPLORATION_INSTANCE_ID as instanceId,
+  agentExplorationFeatures,
+  canRemindStarOrder,
+  hasAgentExploration,
+} from '@/types/exploration';
 import { normalizeAgentConfigs, type SelectedTask } from '@/types/interface';
 import {
   connectPreferredController,
@@ -83,6 +88,10 @@ async function stop(destroy = false, cause?: 'failed' | 'explorationRestart') {
 
 class Superseded extends Error {}
 
+function isReminderOnly(settings = useAppStore.getState().explorationSettings) {
+  return settings.AssistStarOrder && !hasAgentExploration(settings);
+}
+
 async function reconcile() {
   const desired = useExplorationStore.getState();
   // 用户关掉辅助优先于「更新暂停」：暂停期间关开关也要真的 stop(true) 并落到 off。
@@ -96,11 +105,9 @@ async function reconcile() {
     useExplorationStore.setState({ status: 'paused' });
     return;
   }
-  const { AssistStarOrder, starOrderMuted: _muted, ...agentSettings } =
-    useAppStore.getState().explorationSettings;
-  const needsController = Object.values(agentSettings).some(Boolean);
-  if (AssistStarOrder && !needsController) {
-    await stop(true);
+  const settings = useAppStore.getState().explorationSettings;
+  if (isReminderOnly(settings)) {
+    await stop(true, 'explorationRestart');
     if (!canRemindStarOrder) {
       // Keep the Windows preference in the shared config without starting a local task.
       useExplorationStore.setState({ enabled: false, status: 'off' });
@@ -115,6 +122,9 @@ async function reconcile() {
     return;
   }
   const backend = await maaService.getAllStates();
+  const state = useAppStore.getState();
+  // A settings edit during the query belongs to the next monitor pass.
+  if (state.explorationSettings !== settings) return;
   if (!backend) {
     useExplorationStore.setState({ status: 'waiting', error: '' });
     return;
@@ -124,7 +134,6 @@ async function reconcile() {
     useExplorationStore.setState({ status: 'paused' });
     return;
   }
-  const state = useAppStore.getState();
   const activeInstance = state.instances.find((item) => item.id === state.activeInstanceId);
   const preferredName = state.activeInstanceId
     ? state.selectedController[state.activeInstanceId]
@@ -133,7 +142,7 @@ async function reconcile() {
   // 防睡眠只作用于任务队列，不能因切换该选项重启常驻辅助。
   const { TaskKeepAwake: _keepAwake, ...assistOptions } = state.globalOptionValues;
   const signature = JSON.stringify([
-    agentSettings,
+    agentExplorationFeatures.map(({ key }) => settings[key]),
     assistOptions,
     preferredName || activeInstance?.controllerName || '',
     activeInstance?.savedDevice ?? null,
@@ -159,9 +168,10 @@ async function reconcile() {
   const currentRevision = revision;
   const check = () => {
     if (!useExplorationStore.getState().enabled || dailyBusy() || revision !== currentRevision) throw new Superseded();
+    if (isReminderOnly()) throw new Superseded();
   };
   check();
-  if (!needsController) throw new Error(i18n.t('residentAssist.error.noFeatureEnabled'));
+  if (!hasAgentExploration(settings)) throw new Error(i18n.t('residentAssist.error.noFeatureEnabled'));
   const pi = state.projectInterface;
   const controller = resolvePreferredController(
     pi?.controller ?? [],
@@ -202,6 +212,7 @@ async function reconcile() {
   }
   check();
   pendingRun = await maaService.beginManual(instanceId);
+  check();
   const ctrlId = await maaService.connectController(instanceId, connection.config, pendingRun);
   state.registerCtrlIdName(instanceId, ctrlId, connection.deviceName, connection.targetType);
   if (await waitForCtrlResult(ctrlId) !== 'succeeded') throw new Error(i18n.t('residentAssist.error.connectFailed'));
@@ -219,7 +230,7 @@ async function reconcile() {
   const assistTaskLabel = i18n.t('residentAssist.taskName');
   const task: SelectedTask = {
     id: instanceId, taskName: 'exploration', enabled: true, expanded: false,
-    optionValues: Object.fromEntries(agentExplorationFeatures.map(({ key }) => [key, { type: 'switch', value: state.explorationSettings[key] }])),
+    optionValues: Object.fromEntries(agentExplorationFeatures.map(({ key }) => [key, { type: 'switch', value: settings[key] }])),
   };
   const runtimeInterface = { ...pi, task: [...pi.task, {
     name: 'exploration', label: assistTaskLabel, entry: 'MaaPetit_Exploration', option: agentExplorationFeatures.map(({ key }) => key),
@@ -258,7 +269,9 @@ async function reconcileSafely() {
   } catch (error) {
     if (error instanceof Superseded) {
       try {
-        await stop(!useExplorationStore.getState().enabled);
+        const enabled = useExplorationStore.getState().enabled;
+        const reminderOnly = enabled && isReminderOnly();
+        await stop(!enabled || reminderOnly, reminderOnly ? 'explorationRestart' : undefined);
         useExplorationStore.setState({ status: useExplorationStore.getState().enabled ? 'paused' : 'off' });
         return;
       } catch (stopError) { error = stopError; }
