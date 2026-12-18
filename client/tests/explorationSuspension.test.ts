@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // 常驻辅助的 updateSuspended 状态机只依赖「当前是否被更新暂停」与开关偏好，
 // 这里把窗口/后端相关依赖整体挡掉，只保留状态迁移本身可观察。
 const mocks = vi.hoisted(() => ({
+  canRemindStarOrder: true,
   explorationSettings: { autoDaily: true } as Record<string, boolean>,
   setExplorationEnabledPreference: vi.fn(),
   getAllStates: vi.fn<() => Promise<{ instances: Record<string, { isRunning: boolean }> } | null>>(async () => null),
@@ -63,6 +64,10 @@ vi.mock('@/utils/controller', () => ({
 vi.mock('@/utils/resourcePath', () => ({ computeResourcePaths: () => [] }));
 vi.mock('@/utils/pipelineOverride', () => ({ generateTaskPipelineOverride: () => undefined }));
 vi.mock('@/utils/piEnv', () => ({ buildPiEnvVars: () => ({}) }));
+vi.mock('@/types/exploration', async (original) => ({
+  ...await original<typeof import('@/types/exploration')>(),
+  get canRemindStarOrder() { return mocks.canRemindStarOrder; },
+}));
 vi.mock('@/utils/paths', () => ({
   isTauri: () => false,
   detectPlatform: () => 'windows',
@@ -115,6 +120,22 @@ it('hourly reminder alone never connects a controller or starts an agent', async
   }
 });
 
+it('does not run a restored Windows-only reminder on an unsupported desktop', async () => {
+  mocks.canRemindStarOrder = false;
+  mocks.explorationSettings = { AssistStarOrder: true, starOrderMuted: true };
+  try {
+    initializeExploration(true);
+    await queueWindowWork(async () => {});
+    expect(status()).toBe('off');
+    expect(explorationEnabled()).toBe(false);
+    expect(mocks.getAllStates).not.toHaveBeenCalled();
+    expect(mocks.startTasks).not.toHaveBeenCalled();
+  } finally {
+    mocks.canRemindStarOrder = true;
+    mocks.explorationSettings = { autoDaily: true };
+  }
+});
+
 it('does not restart a running assist for queue power changes, but still applies game settings', async () => {
   mocks.getAllStates.mockResolvedValue({ instances: { [EXPLORATION_INSTANCE_ID]: { isRunning: true } } });
   const reconcile = async () => {
@@ -134,7 +155,11 @@ it('does not restart a running assist for queue power changes, but still applies
     mocks.globalOptionValues.FocusLostBehavior = { type: 'select', caseName: 'Return' };
     await reconcile();
     expect(mocks.stopInstanceTasks).toHaveBeenCalledTimes(1);
+    expect(mocks.stopInstanceTasks).toHaveBeenCalledWith(EXPLORATION_INSTANCE_ID, expect.any(String), 'explorationRestart');
     expect(mocks.startTasks).toHaveBeenCalledTimes(2);
+    setExplorationEnabled(false);
+    await queueWindowWork(async () => {});
+    expect(mocks.stopInstanceTasks).toHaveBeenLastCalledWith(EXPLORATION_INSTANCE_ID, expect.any(String), 'stop');
   } finally {
     setExplorationEnabled(false);
     await queueWindowWork(async () => {});

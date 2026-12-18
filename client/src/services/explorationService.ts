@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { toast } from 'sonner';
 import { useAppStore } from '@/stores/appStore';
-import { EXPLORATION_INSTANCE_ID as instanceId, agentExplorationFeatures } from '@/types/exploration';
+import { EXPLORATION_INSTANCE_ID as instanceId, agentExplorationFeatures, canRemindStarOrder } from '@/types/exploration';
 import { normalizeAgentConfigs, type SelectedTask } from '@/types/interface';
 import {
   connectPreferredController,
@@ -59,12 +59,16 @@ function dailyBusy() {
   return dailyReservations > 0 || useAppStore.getState().instances.some((instance) => instance.isRunning);
 }
 
-async function stop(destroy = false, failed = false) {
+async function stop(destroy = false, cause?: 'failed' | 'explorationRestart') {
   if (!created) return;
   // Await the Python action's finally blocks (input release and overlay close)
   // before allowing a daily controller to acquire the window.
-  if (pendingRun && !await stopInstanceTasks(instanceId, pendingRun,
-    active ? 'stop' : failed ? 'preparationFailed' : 'preparationCancelled')) throw new Error(i18n.t('residentAssist.error.stopTimeout'));
+  const action = active
+    ? (cause === 'explorationRestart' ? cause : 'stop')
+    : (cause === 'failed' ? 'preparationFailed' : 'preparationCancelled');
+  if (pendingRun && !await stopInstanceTasks(instanceId, pendingRun, action)) {
+    throw new Error(i18n.t('residentAssist.error.stopTimeout'));
+  }
   active = false;
   pendingRun = undefined;
   appliedSettings = '';
@@ -97,7 +101,12 @@ async function reconcile() {
   const needsController = Object.values(agentSettings).some(Boolean);
   if (AssistStarOrder && !needsController) {
     await stop(true);
-    if (desired.status !== 'running') useExplorationStore.setState({ status: 'running' });
+    if (!canRemindStarOrder) {
+      // Keep the Windows preference in the shared config without starting a local task.
+      useExplorationStore.setState({ enabled: false, status: 'off' });
+    } else if (desired.status !== 'running') {
+      useExplorationStore.setState({ status: 'running' });
+    }
     return;
   }
   if (dailyBusy()) {
@@ -146,7 +155,7 @@ async function reconcile() {
     if (useExplorationStore.getState().status !== 'running') useExplorationStore.setState({ status: 'running' });
     return;
   }
-  if (active) await stop();
+  if (active) await stop(false, 'explorationRestart');
   const currentRevision = revision;
   const check = () => {
     if (!useExplorationStore.getState().enabled || dailyBusy() || revision !== currentRevision) throw new Superseded();
@@ -255,7 +264,7 @@ async function reconcileSafely() {
       } catch (stopError) { error = stopError; }
     }
     useExplorationStore.setState({ enabled: false });
-    try { await stop(true, true); } catch (cleanupError) { loggers.task.error('辅助功能停止失败:', cleanupError); }
+    try { await stop(true, 'failed'); } catch (cleanupError) { loggers.task.error('辅助功能停止失败:', cleanupError); }
     const message = String(error instanceof Error ? error.message : error);
     useExplorationStore.setState({ status: 'error', error: message });
     useAppStore.getState().addLog(instanceId, { type: 'error', message });

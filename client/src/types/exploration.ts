@@ -106,13 +106,15 @@ export const agentExplorationFeatures = [
 
 // Desktop-only preference. Do not send a timer or a mute flag to the MaaFramework pipeline.
 export const canRemindStarOrder = typeof window !== 'undefined' && isTauri() && isWindowsOS();
-export const explorationFeatures = [
+// All clients round-trip the same preferences. Only Windows desktop exposes the timer.
+const allExplorationFeatures = [
   ...agentExplorationFeatures,
-  ...(canRemindStarOrder ? [{
-    key: 'AssistStarOrder' as const, category: 'claim' as const, defaultValue: false,
+  {
+    key: 'AssistStarOrder', category: 'claim', defaultValue: false,
     label: '星订单整点提醒', description: '整点显示铃铛，可单独静音。',
-  }] : []),
-];
+  },
+] as const;
+export const explorationFeatures = canRemindStarOrder ? allExplorationFeatures : agentExplorationFeatures;
 
 export type ExplorationFeature = typeof explorationFeatures[number]['key'];
 export type ExplorationSettings = Record<ExplorationFeature, boolean> & { starOrderMuted?: boolean };
@@ -122,13 +124,13 @@ export function normalizeExplorationSettings(
   saved?: Partial<ExplorationSettings>,
   legacy?: Record<string, OptionValue>,
 ): ExplorationSettings {
-  const settings = Object.fromEntries(explorationFeatures.map(({ key, defaultValue }) => {
+  const settings = Object.fromEntries(allExplorationFeatures.map(({ key, defaultValue }) => {
     const old = legacy?.[key];
     const value = typeof saved?.[key] === 'boolean' ? saved[key]
       : old?.type === 'switch' ? old.value
       : old?.type === 'select' ? old.caseName === 'Yes' : defaultValue;
     return [key, value];
   })) as ExplorationSettings;
-  if (canRemindStarOrder) settings.starOrderMuted = saved?.starOrderMuted === true;
+  settings.starOrderMuted = saved?.starOrderMuted === true;
   return settings;
 }

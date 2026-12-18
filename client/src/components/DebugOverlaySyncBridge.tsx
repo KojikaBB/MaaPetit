@@ -5,6 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { useExplorationStore } from '@/services/explorationService';
 import { useAppStore } from '@/stores/appStore';
+import { agentExplorationFeatures } from '@/types/exploration';
 import { isTauri } from '@/utils/paths';
 import { loggers } from '@/utils/logger';
 
@@ -179,7 +180,10 @@ export function DebugOverlaySyncBridge({ ready }: { ready: boolean }) {
   );
 
   const explorationEnabled = useExplorationStore((state) => state.enabled);
-  const taskRunning = explorationEnabled || anyInstanceRunning;
+  const agentSelected = useAppStore((state) =>
+    agentExplorationFeatures.some(({ key }) => state.explorationSettings[key]),
+  );
+  const taskRunning = anyInstanceRunning || (explorationEnabled && agentSelected);
 
   const hasActivatedRef = useRef(false);
   const isWindowsTauri = isTauri() && ready && backendOS === 'windows';

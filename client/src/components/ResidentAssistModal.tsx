@@ -143,6 +143,7 @@ export function ResidentAssistModal({
   );
   const totalCount = ASSIST_ITEMS.length;
   const starMuted = explorationSettings.starOrderMuted === true;
+  const soundAction = t(starMuted ? 'residentAssist.features.AssistStarOrder.unmute' : 'residentAssist.features.AssistStarOrder.mute');
 
   if (!open) return null;
 
@@ -253,7 +254,7 @@ export function ResidentAssistModal({
           className="mp-btn mp-btn-sm mp-header-action"
         >
           <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-          <span className="mp-header-action-label">{t('docs.tutorial', '教程文档')}</span>
+          <span className="mp-header-action-label">{t('docs.tutorial', '教程')}</span>
           <ExternalLink className="h-3 w-3 opacity-70 mp-header-action-label" aria-hidden="true" />
         </button>
         <button
@@ -588,8 +589,8 @@ export function ResidentAssistModal({
                           <button
                             type="button"
                             aria-pressed={starMuted}
-                            aria-label={t('residentAssist.features.AssistStarOrder.mute')}
-                            title={t(starMuted ? 'residentAssist.features.AssistStarOrder.unmute' : 'residentAssist.features.AssistStarOrder.mute')}
+                            aria-label={soundAction}
+                            title={soundAction}
                             className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent"
                             onClick={(event) => {
                               event.stopPropagation();

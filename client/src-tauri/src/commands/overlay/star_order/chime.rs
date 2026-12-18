@@ -20,7 +20,7 @@ pub(super) fn play(volume: u8) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub(super) fn play(volume: u8) -> Result<(), String> {
+pub(super) fn play(_volume: u8) -> Result<(), String> {
     Err("星订单提示音仅支持 Windows".into())
 }
 
@@ -93,8 +93,10 @@ mod tests {
         let wav = chime_wav(50);
         let pcm = &wav[44..];
         let peak = pcm
-            .chunks_exact(2)
-            .map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs())
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&sample| i16::from_le_bytes(sample).unsigned_abs())
             .max()
             .unwrap();
         let level = f64::from(peak) / f64::from(i16::MAX);

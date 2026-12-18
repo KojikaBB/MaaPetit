@@ -8,14 +8,22 @@ const host = vi.hoisted(() => ({
   begin: vi.fn(),
   master: { enabled: true },
   app: {
-    explorationSettings: { AssistStarOrder: true, starOrderMuted: true },
+    explorationSettings: { AssistStarOrder: true, starOrderMuted: true, AssistDialogue: false },
+    backendOS: 'windows',
+    debugOverlay: { enabled: true, showMode: 'whenRunning', opacity: 100 },
+    instances: [] as { isRunning: boolean }[],
     externalNotification: { delivery: { enable: true } },
   },
 }));
-vi.mock('react', () => ({ useEffect: (run: () => void) => run() }));
+vi.mock('react', () => ({ useEffect: (run: () => void) => run(), useRef: (current: unknown) => ({ current }) }));
+vi.mock('zustand/react/shallow', () => ({ useShallow: (select: unknown) => select }));
+vi.mock('@/utils/paths', () => ({ isTauri: () => true, isWindowsOS: () => true }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: host.listen }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: host.invoke }));
-vi.mock('@/types/exploration', () => ({ canRemindStarOrder: true }));
+vi.mock('@/types/exploration', async (original) => ({
+  ...await original<typeof import('@/types/exploration')>(),
+  canRemindStarOrder: true,
+}));
 vi.mock('@/services/explorationService', () => ({
   useExplorationStore: Object.assign((select: (s: typeof host.master) => unknown) => select(host.master), { getState: () => host.master }),
 }));
@@ -29,6 +37,7 @@ vi.mock('@/components/app/subscriptionNotifications/subscriptionNotification', (
 }));
 vi.mock('@/utils/logger', () => ({ loggers: {} }));
 
+import { DebugOverlaySyncBridge } from '@/components/DebugOverlaySyncBridge';
 import { useStarOrderReminder } from '@/utils/useStarOrderReminder';
 
 beforeEach(() => { vi.clearAllMocks(); });
@@ -56,19 +65,19 @@ it('does not request recipients when automatic delivery is disabled or send with
   }
 });
 
-it('sends only in the first minute of the requested hour, even if a WebView event arrives late', async () => {
+it.each([-5_000, -1, 0, 59_999])('allows clock skew but rejects stale events (offset %i ms)', async (offsetMs) => {
   host.begin.mockResolvedValue({ submit: host.submit, cancel: host.cancel });
   const receive = subscribe();
   const now = vi.spyOn(Date, 'now');
   const hourStart = Date.UTC(2026, 0, 1, 12);
   const event = { payload: hourStart / 3_600_000 };
   try {
-    for (const offset of [-1, 60_000, 600_000, 3_600_000]) {
+    for (const offset of [-5_001, 60_000, 600_000, 3_600_000]) {
       now.mockReturnValue(hourStart + offset);
       await receive(event);
     }
     expect(host.begin).not.toHaveBeenCalled();
-    now.mockReturnValue(Date.UTC(2026, 0, 1, 12, 0, 59, 999));
+    now.mockReturnValue(hourStart + offsetMs);
     await receive(event);
     expect(host.begin).toHaveBeenCalledWith('starOrder');
     expect(host.submit).toHaveBeenCalledExactlyOnceWith(
@@ -96,5 +105,27 @@ it('rechecks F9 and expiry after the host captures recipients, releasing unused 
   } finally {
     host.master.enabled = true;
     now.mockRestore();
+  }
+});
+
+it('keeps the task-only debug overlay hidden for the clock alone, without hiding real tasks', () => {
+  const sync = () => {
+    DebugOverlaySyncBridge({ ready: true });
+    return host.invoke.mock.calls.at(-1)?.[1].options;
+  };
+  try {
+    expect(sync()).toMatchObject({ taskRunning: false, visible: false });
+    host.app.explorationSettings.AssistDialogue = true;
+    expect(sync()).toMatchObject({ taskRunning: true, visible: true });
+    host.app.explorationSettings.AssistDialogue = false;
+    host.app.instances = [{ isRunning: true }];
+    expect(sync()).toMatchObject({ taskRunning: true, visible: true });
+    host.app.instances = [];
+    host.app.debugOverlay.showMode = 'always';
+    expect(sync()).toMatchObject({ taskRunning: false, visible: true });
+  } finally {
+    host.app.explorationSettings.AssistDialogue = false;
+    host.app.instances = [];
+    host.app.debugOverlay.showMode = 'whenRunning';
   }
 });

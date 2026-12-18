@@ -11,7 +11,8 @@ import { loggers } from './logger';
 function canSend(hour: number) {
   const ageMs = Date.now() - hour * 3_600_000;
   const state = useAppStore.getState();
-  return Number.isInteger(hour) && ageMs >= 0 && ageMs < 60_000 &&
+  // The native timer already crossed the hour; WebView2's clock may lag slightly.
+  return Number.isInteger(hour) && ageMs >= -5_000 && ageMs < 60_000 &&
     useExplorationStore.getState().enabled && state.explorationSettings.AssistStarOrder &&
     state.externalNotification.delivery.enable;
 }

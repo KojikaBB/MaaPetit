@@ -6,11 +6,12 @@ use std::sync::{
     Mutex,
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, WebviewWindow};
+use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, Manager, WebviewWindow};
 
 static TIMER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 static MUTED: AtomicBool = AtomicBool::new(false);
 const HOUR: u64 = 3600;
+const BELL_LABEL: &str = "star-order-bell";
 
 fn now() -> Duration {
     SystemTime::now()
@@ -39,16 +40,26 @@ pub(crate) fn sync_star_order_reminder(window: WebviewWindow, enabled: bool, mut
         return;
     }
     MUTED.store(muted, Ordering::Relaxed);
-    let mut timer = TIMER.lock().unwrap_or_else(|e| e.into_inner());
     if !enabled {
-        if let Some(worker) = timer.take() {
-            worker.abort();
-        }
-    } else if timer.is_none() {
-        use tauri::Manager;
-        *timer = Some(tauri::async_runtime::spawn(schedule(
-            window.app_handle().clone(),
-        )));
+        stop_timer();
+        return;
+    }
+    let mut timer = TIMER.lock().unwrap_or_else(|e| e.into_inner());
+    timer.get_or_insert_with(|| tauri::async_runtime::spawn(schedule(window.app_handle().clone())));
+}
+
+fn stop_timer() {
+    let worker = TIMER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(worker) = worker {
+        worker.abort();
+    }
+}
+
+pub(super) fn close(app: &AppHandle) {
+    stop_timer();
+    // On shutdown the runtime may stop before the cancelled task drops its Bell.
+    if let Some(window) = app.get_webview_window(BELL_LABEL) {
+        let _ = window.destroy();
     }
 }
 
@@ -109,8 +120,10 @@ impl Bell {
         let rect = bell_rect(area);
         if self.placed != Some(rect) {
             let (x, y, size) = rect;
+            // Crossing monitors can change DPI and resize the window during the move.
+            self.window
+                .set_position(tauri::PhysicalPosition::new(x, y))?;
             self.window.set_size(tauri::PhysicalSize::new(size, size))?;
-            self.window.set_position(tauri::PhysicalPosition::new(x, y))?;
             self.placed = Some(rect);
         }
         Ok(())
@@ -135,31 +148,31 @@ async fn show_bell(app: &AppHandle) -> tauri::Result<Option<Bell>> {
     // Start both beats after WebView2 loads, never hold up audio indefinitely.
     let ready = std::sync::Arc::new(tokio::sync::Notify::new());
     let loaded = ready.clone();
-    let mut builder = WebviewWindowBuilder::new(
-        app,
-        "star-order-bell",
-        WebviewUrl::App("star-order.html".into()),
-    )
-    .on_page_load(move |_, payload| {
-        if payload.event() == tauri::webview::PageLoadEvent::Finished {
-            loaded.notify_one();
-        }
-    })
-    .title("MaaPetit Star Orders")
-    .visible(false)
-    .focused(false)
-    .focusable(false)
-    .decorations(false)
-    .shadow(false)
-    .resizable(false)
-    .transparent(true)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .inner_size(36., 36.);
+    let mut builder =
+        WebviewWindowBuilder::new(app, BELL_LABEL, WebviewUrl::App("star-order.html".into()))
+            .on_page_load(move |_, payload| {
+                if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                    loaded.notify_one();
+                }
+            })
+            .title("MaaPetit Star Orders")
+            .visible(false)
+            .focused(false)
+            .focusable(false)
+            .decorations(false)
+            .shadow(false)
+            .resizable(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .inner_size(36., 36.);
     if let Ok(data) = maapetit_storage::get_app_data_dir() {
         builder = builder.data_directory(data.join("cache/webview_data"));
     }
-    let mut bell = Bell { window: builder.build()?, placed: None };
+    let mut bell = Bell {
+        window: builder.build()?,
+        placed: None,
+    };
     bell.window.set_ignore_cursor_events(true)?;
     configure_overlay_window(&bell.window, "star_order", true);
     if tokio::time::timeout(Duration::from_secs(2), ready.notified())
@@ -176,19 +189,22 @@ async fn show_bell(app: &AppHandle) -> tauri::Result<Option<Bell>> {
     if !show_no_activate(&bell.window) {
         return Ok(None);
     }
-    bell.window.eval("document.documentElement.classList.add('ringing')")?;
+    bell.window
+        .eval("document.documentElement.classList.add('ringing')")?;
     Ok(Some(bell))
 }
 
 #[cfg(windows)]
 async fn follow_game(mut bell: Bell) -> tauri::Result<()> {
     use super::win32_overlay::foreground_game_rect;
+    let mut z_order = super::z_order::Tracker::default();
     let until = std::time::Instant::now() + Duration::from_secs(20);
     while std::time::Instant::now() < until {
         let Some(area) = foreground_game_rect() else {
             break;
         };
         bell.place(area)?;
+        z_order.update(&bell.window, true);
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     Ok(())
@@ -197,6 +213,23 @@ async fn follow_game(mut bell: Bell) -> tauri::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_twice_cancels_the_sleeping_timer_and_clears_its_slot() {
+        let (mut tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let worker = tauri::async_runtime::spawn(async move { tx.closed().await });
+        *TIMER.lock().unwrap() = Some(worker);
+        stop_timer();
+        stop_timer();
+        assert!(TIMER.lock().unwrap().is_none());
+        tauri::async_runtime::block_on(async {
+            assert!(tokio::time::timeout(Duration::from_secs(2), rx)
+                .await
+                .expect("timer task was not cancelled")
+                .is_err());
+        });
+    }
+
     #[test]
     fn at_most_once_and_no_replay_on_resume_or_clock_rollback() {
         let mut last = 17;
