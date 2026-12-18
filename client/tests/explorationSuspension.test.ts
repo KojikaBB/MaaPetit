@@ -204,7 +204,7 @@ describe('switching to Star Orders only', () => {
     initializeExploration(true);
     await queueWindowWork(async () => {});
     expect(mocks.connectController).not.toHaveBeenCalled();
-    expect(mocks.stopInstanceTasks).toHaveBeenCalledWith(EXPLORATION_INSTANCE_ID, 'assist-run', 'preparationCancelled');
+    expect(mocks.stopInstanceTasks).toHaveBeenCalledWith(EXPLORATION_INSTANCE_ID, 'assist-run', 'explorationRestart');
     expect(mocks.startTasks).not.toHaveBeenCalled();
     expect(explorationOwnsWindow()).toBe(false);
   });

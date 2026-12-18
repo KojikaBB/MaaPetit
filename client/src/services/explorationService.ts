@@ -68,9 +68,9 @@ async function stop(destroy = false, cause?: 'failed' | 'explorationRestart') {
   if (!created) return;
   // Await the Python action's finally blocks (input release and overlay close)
   // before allowing a daily controller to acquire the window.
-  const action = active
-    ? (cause === 'explorationRestart' ? cause : 'stop')
-    : (cause === 'failed' ? 'preparationFailed' : 'preparationCancelled');
+  const action = cause === 'explorationRestart' ? cause
+    : active ? 'stop'
+    : cause === 'failed' ? 'preparationFailed' : 'preparationCancelled';
   if (pendingRun && !await stopInstanceTasks(instanceId, pendingRun, action)) {
     throw new Error(i18n.t('residentAssist.error.stopTimeout'));
   }
