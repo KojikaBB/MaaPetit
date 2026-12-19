@@ -77,10 +77,6 @@ vi.mock('@/utils/paths', () => ({
   isWindowsOS: () => true,
   isWaylandSession: () => false,
 }));
-vi.mock('@/i18n', () => ({
-  default: { t: (key: string) => key },
-  getInterfaceLangKey: () => 'zh-CN',
-}));
 vi.mock('@/utils/logger', () => {
   const stub = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() });
   return {
