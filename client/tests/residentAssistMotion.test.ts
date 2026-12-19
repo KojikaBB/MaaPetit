@@ -46,6 +46,7 @@ vi.mock('@/services/explorationService', async () => {
   };
 });
 
+import i18n from '@/i18n';
 import * as ResidentAssistModule from '@/components/ResidentAssistModal';
 import { useAppStore } from '@/stores/appStore';
 import { useExplorationStore } from '@/services/explorationService';
@@ -71,10 +72,12 @@ describe('resident assist master switch layout', () => {
     const html = renderToStaticMarkup(createElement(ResidentAssistModule.ResidentAssistModal, {
       open: true, onClose: vi.fn(), hotkeyLabel: 'F9', variant: 'page',
     }));
-    const button = html.match(/<button[^>]+aria-label="residentAssist\.features\.AssistStarOrder\.[^>]+>/)?.[0];
     const action = muted ? 'unmute' : 'mute';
-    expect(button).toContain(`aria-label="residentAssist.features.AssistStarOrder.${action}"`);
-    expect(button).toContain(`title="residentAssist.features.AssistStarOrder.${action}"`);
+    const label = i18n.t(`residentAssist.features.AssistStarOrder.${action}`);
+    const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const button = html.match(new RegExp(`<button[^>]+aria-label="${escaped}"[^>]*>`))?.[0];
+    expect(button).toContain(`aria-label="${label}"`);
+    expect(button).toContain(`title="${label}"`);
   });
 
   it('keeps the master switch in the page header without an off-state overlay', () => {
