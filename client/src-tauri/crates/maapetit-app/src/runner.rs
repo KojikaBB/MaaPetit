@@ -1,6 +1,6 @@
 //! Headless execution of saved instances without a browser or a WebView.
 use super::{
-    delivery::{FishingMode, Summary},
+    delivery::{external_notifications, FishingMode, Summary},
     history::{Outcome, Run, Trigger},
     options::items,
     prepare::Saved,
@@ -26,13 +26,6 @@ fn start_error(id: &str, stop: &maa::StopSignal, error: String) -> Outcome {
         None => log::error!("Failed to start {id}: {error}"),
     }
     Outcome::Rejected
-}
-
-fn should_notify(outcome: Outcome, reason: Option<maa::StopReason>) -> bool {
-    !matches!(
-        (outcome, reason),
-        (Outcome::Stopped, Some(maa::StopReason::ExplorationRestart))
-    )
 }
 
 struct ProgressTimer {
@@ -205,7 +198,7 @@ impl Runner {
                     Err(Outcome::Rejected)
                 }
             };
-            runner.report(&id, run, result, fishing, None).await;
+            runner.report(&id, run, result, fishing).await;
         })
     }
 
@@ -216,8 +209,8 @@ impl Runner {
         run: Run,
         mut result: Result<maa::TaskGroup, Outcome>,
         fishing: maapetit_account::FishingRun,
-        preparation_stop: Option<maa::StopReason>,
     ) {
+        let notify = external_notifications(id);
         if let Ok(group) = &mut result {
             #[cfg(windows)]
             group.hold_power(
@@ -267,17 +260,20 @@ impl Runner {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 }
-                timeouts.poll(group, &self.config, run.id(), id);
-                if let Some((mode, start, task)) = self.fishing_interval(id, &mut timer, group) {
-                    while sending.try_join_next().is_some() {}
-                    if sending.is_empty() {
-                        let summary = Summary::progress(mode, start, &run, task);
-                        if let Some(plan) = summary.plan(&self.config) {
-                            let config = Arc::clone(&self.config);
-                            let current = group.progress_guard(task, mode.entry());
-                            sending.spawn(async move {
-                                summary.send_if_current(&config, plan, current).await;
-                            });
+                if notify {
+                    timeouts.poll(group, &self.config, run.id(), id);
+                    if let Some((mode, start, task)) = self.fishing_interval(id, &mut timer, group)
+                    {
+                        while sending.try_join_next().is_some() {}
+                        if sending.is_empty() {
+                            let summary = Summary::progress(mode, start, &run, task);
+                            if let Some(plan) = summary.plan(&self.config) {
+                                let config = Arc::clone(&self.config);
+                                let current = group.progress_guard(task, mode.entry());
+                                sending.spawn(async move {
+                                    summary.send_if_current(&config, plan, current).await;
+                                });
+                            }
                         }
                     }
                 }
@@ -300,18 +296,13 @@ impl Runner {
             // Close admission while we still own the run, before a successor can start.
             self.maa.runs.close();
         }
-        let mut summary =
-            Summary::final_run(&record, result.as_ref().ok().map(maa::TaskGroup::submitted));
-        if let Ok(group) = &result {
-            summary.final_fishing(&record, group);
-        }
-        // Cancelling a pending assist produces no TaskGroup to carry its stop reason.
-        let reason = match &result {
-            Ok(group) => group.stop_reason(),
-            Err(_) => preparation_stop,
-        };
-        let notification = if should_notify(record.outcome, reason) {
-            summary.plan(&self.config)
+        let notification = if notify {
+            let mut summary =
+                Summary::final_run(&record, result.as_ref().ok().map(maa::TaskGroup::submitted));
+            if let Ok(group) = &result {
+                summary.final_fishing(&record, group);
+            }
+            summary.plan(&self.config).map(|plan| (summary, plan))
         } else {
             None
         };
@@ -325,7 +316,7 @@ impl Runner {
             self.events.emit(maa::CoreEvent::ExitAfterRun {
                 instance_id: id.to_owned(),
             });
-        } else if let Some(plan) = notification.filter(|_| !self.maa.runs.is_closed()) {
+        } else if let Some((summary, plan)) = notification.filter(|_| !self.maa.runs.is_closed()) {
             summary.send(&self.config, plan).await;
         }
     }
@@ -494,7 +485,7 @@ pub async fn begin_manual_until<F: std::future::Future<Output = ()> + Send + 'st
             }
         };
         runner
-            .report(&id, run, result, fishing, stop.reason())
+            .report(&id, run, result, fishing)
             .await;
     });
     started.await.map_err(|_| "启动准备中断".to_string())?
@@ -528,12 +519,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_exploration_restart_stops_are_silent() {
-        use maa::StopReason::{ExplorationRestart, User};
-        assert!(!should_notify(Outcome::Stopped, Some(ExplorationRestart)));
-        assert!(should_notify(Outcome::Stopped, Some(User)));
-        assert!(should_notify(Outcome::Failed, Some(ExplorationRestart)));
-        assert!(should_notify(Outcome::Rejected, None));
+    fn resident_assist_is_silent_regardless_of_outcome() {
+        assert!(!external_notifications("maapetit-exploration"));
+        assert!(external_notifications("daily"));
+        assert!(external_notifications("maapetit-exploration-copy"));
     }
 
     use serde_json::json;
@@ -623,7 +612,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn switching_to_reminder_during_preparation_only_silences_the_restart() {
+    async fn switching_to_reminder_during_preparation_stays_silent() {
         use maa::StopReason::{ExplorationRestart, User};
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let config = Arc::new(AppConfigState::open(&dir, &dir));
@@ -645,7 +634,7 @@ mod tests {
             .unwrap();
         let state = Arc::new(MaaState::default());
         let id = "maapetit-exploration";
-        for (reason, count) in [(ExplorationRestart, 0), (User, 1)] {
+        for reason in [ExplorationRestart, User] {
             let events = Arc::new(EventBus::new(8));
             let run = begin_manual(&config, events, &state, id.into())
                 .await
@@ -663,7 +652,7 @@ mod tests {
             .unwrap();
             let history =
                 serde_json::to_value(crate::notification_delivery_history(&config)).unwrap();
-            assert_eq!(history["automatic"].as_array().unwrap().len(), count);
+            assert_eq!(history["automatic"].as_array().unwrap().len(), 0);
         }
         server.abort();
         drop(config);
