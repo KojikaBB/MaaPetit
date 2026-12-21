@@ -4,9 +4,37 @@ import { listen } from '@tauri-apps/api/event';
 import i18n from '@/i18n';
 import { useExplorationStore } from '@/services/explorationService';
 import { useAppStore } from '@/stores/appStore';
-import { canRemindStarOrder } from '@/types/exploration';
+import { canRemindStarOrder, defaultStarOrderOptions } from '@/types/exploration';
 import { beginSubscriptionNotification } from '@/services/subscriptionNotification';
 import { loggers } from './logger';
+
+interface Quote {
+  hour: number;
+  remaining: number;
+  partial: boolean;
+  orders: { price: number; name: string; dish: string; fee?: number | null; minutes?: number | null; stock?: number | null }[];
+}
+
+export function quoteText(quote: Quote) {
+  const label = (key: string) => i18n.t('residentAssist.features.AssistStarOrder.' + key);
+  const lines = [...quote.orders].sort((a, b) => b.price - a.price).map((order, i) => {
+    const name = order.name === '来自未知星球' ? label('planet') : order.name || label('unknown');
+    const hidden = order.dish === '接单后揭晓';
+    const dish = hidden ? label('hidden') : order.dish || label('unknown');
+    const stock = hidden || !order.dish || order.stock == null ? '❓' : order.stock > 0 ? '✅' : '❌';
+    const number = i < 20 ? String.fromCodePoint(0x2460 + i) : String(i + 1) + '.';
+    const reward = ['🪙 ' + label('base') + ' ' + order.price];
+    if (order.fee != null) reward.push(label('fee') + ' +' + order.fee);
+    const details = [label('stock') + ' ' + stock];
+    if (order.minutes != null) details.unshift('⏱ ' + order.minutes + ' ' + label('minutes'));
+    return [number + ' ' + name + ' · ' + dish, reward.join('　'), details.join('　')].join('\n');
+  });
+  return [
+    i18n.t('residentAssist.features.AssistStarOrder.summary', { left: quote.remaining, total: lines.length }),
+    ...lines,
+    ...(quote.partial ? [label('partial')] : []),
+  ].join('\n\n');
+}
 
 function canSend(hour: number) {
   const ageMs = Date.now() - hour * 3_600_000;
@@ -22,21 +50,31 @@ export function useStarOrderReminder() {
   const master = useExplorationStore(s => s.enabled);
   const selected = useAppStore(s => s.explorationSettings.AssistStarOrder);
   const muted = useAppStore(s => !!s.explorationSettings.starOrderMuted);
+  const settings = useAppStore(s => s.explorationSettings.starOrderOptions) ?? defaultStarOrderOptions;
   const enabled = master && !!selected;
 
   useEffect(() => {
     if (!canRemindStarOrder) return;
-    const unlisten = listen<number>('star-order-hour', async ({ payload: hour }) => {
-      if (!canSend(hour)) return;
+    async function deliver(hour: number, quote?: Quote) {
+      const stillEnabled = () => {
+        if (!canSend(hour)) return false;
+        if (!quote) return true;
+        const options = useAppStore.getState().explorationSettings.starOrderOptions;
+        return options?.fishing && quote.remaining > 0 && quote.orders.length > 0 &&
+          quote.orders.every(o => o.price >= options.minimum);
+      };
+      if (!stillEnabled()) return;
       try {
         const plan = await beginSubscriptionNotification('starOrder');
         if (!plan) return;
         try {
           // F9 may have changed or the first minute elapsed during the host call.
-          if (!canSend(hour)) return;
+          if (!stillEnabled()) return;
+          const title = i18n.t('residentAssist.features.AssistStarOrder.title');
+          const time = new Date(hour * 3_600_000).toTimeString().slice(0, 5);
           await plan.submit(
-            i18n.t('residentAssist.features.AssistStarOrder.title'),
-            i18n.t('residentAssist.features.AssistStarOrder.message'),
+            quote ? '⭐ ' + title + ' · ' + time : title,
+            quote ? quoteText(quote) : i18n.t('residentAssist.features.AssistStarOrder.message'),
           );
         } finally {
           await plan.cancel();
@@ -44,13 +82,18 @@ export function useStarOrderReminder() {
       } catch {
         loggers.app.warn('Star order notification request failed');
       }
-    });
-    return () => { void unlisten.then(detach => detach()); };
+    }
+    const base = listen<number>('star-order-hour', ({ payload }) => deliver(payload));
+    const quotes = listen<Quote>('star-order-quote', ({ payload }) => deliver(payload.hour, payload));
+    return () => {
+      void base.then(detach => detach());
+      void quotes.then(detach => detach());
+    };
   }, []);
 
   useEffect(() => {
     if (!canRemindStarOrder) return;
-    void invoke('sync_star_order_reminder', { enabled, muted })
+    void invoke('sync_star_order_reminder', { enabled, muted, settings })
       .catch(error => loggers.app.warn('Star order timer', error));
-  }, [enabled, muted]);
+  }, [enabled, muted, settings]);
 }

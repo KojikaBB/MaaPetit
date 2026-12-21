@@ -14,7 +14,7 @@ const host = vi.hoisted(() => ({
     theme: 'dark',
     debugOverlay: { enabled: true, showMode: 'whenRunning', opacity: 100 },
     instances: [] as { isRunning: boolean }[],
-    externalNotification: { delivery: { enable: true } },
+    externalNotification: { delivery: { enable: true, detailLevel: 'compact' } },
   },
 }));
 vi.mock('react', () => ({ useMemo: (run: () => unknown) => run(), useEffect: (run: () => void) => run(), useRef: (current: unknown) => ({ current }) }));
@@ -32,7 +32,7 @@ vi.mock('@/services/explorationService', () => ({
 vi.mock('@/stores/appStore', () => ({
   useAppStore: Object.assign((select: (s: typeof host.app) => unknown) => select(host.app), { getState: () => host.app }),
 }));
-vi.mock('@/i18n', () => ({ default: { t: (key: string) => key } }));
+vi.mock('@/i18n', () => ({ default: { t: (key: string) => key.endsWith('.hidden') ? '未知料理' : key } }));
 
 vi.mock('@/services/subscriptionNotification', () => ({
   beginSubscriptionNotification: host.begin,
@@ -129,5 +129,45 @@ it('keeps the task-only debug overlay hidden for the clock alone, without hiding
     host.app.explorationSettings.AssistDialogue = false;
     host.app.instances = [];
     host.app.debugOverlay.showMode = 'whenRunning';
+  }
+});
+
+it('sends only textual details for a filtered hidden order using the existing subscription', async () => {
+  host.begin.mockResolvedValue({ submit: host.submit, cancel: host.cancel });
+  const now = vi.spyOn(Date, 'now').mockReturnValue(3_612_000);
+  Object.assign(host.app.explorationSettings, {starOrderOptions: {fishing: true, minimum: 600}});
+  try {
+    subscribe();
+    const receive = host.listen.mock.calls.find(([key]) => key === 'star-order-quote')![1];
+    const event = {payload: {hour: 1, remaining: 1, partial: false,
+      orders: [{price: 600, name: '鹤玉', dish: '接单后揭晓'}]}};
+    await receive(event);
+    expect(host.begin).toHaveBeenCalledWith('starOrder');
+    expect(host.submit).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.stringContaining('① 鹤玉 · 未知料理'));
+    expect(host.submit.mock.calls[0][1]).toContain('❓');
+    await receive({payload: {...event.payload, orders: [{price: 400, name: '云果', dish: '海鲜粥'}]}});
+    expect(host.begin).toHaveBeenCalledTimes(1);
+    const mixed = {payload: {...event.payload, orders: [
+      {price: 600, name: '未知星球', dish: '番茄烤薯饼', stock: 0, fee: 15, minutes: 50},
+      {price: 800, name: '云果', dish: '海鲜粥', stock: 3},
+    ]}};
+    await receive(mixed);
+    const body = host.submit.mock.calls[1][1];
+    expect(body).toContain('① 云果 · 海鲜粥');
+    expect(body).toContain('② 未知星球 · 番茄烤薯饼');
+    expect(body).toContain('✅');
+    expect(body).toContain('❌');
+    host.app.externalNotification.delivery.detailLevel = 'detailed';
+    await receive(mixed);
+    expect(host.submit.mock.calls[2][1]).toBe(body);
+    expect(host.submit.mock.calls[1][1]).toContain('50');
+    expect(host.submit.mock.calls[1][1]).toContain('+15');
+    now.mockReturnValue(3_660_000);
+    await receive(event);
+    expect(host.submit).toHaveBeenCalledTimes(3);
+  } finally {
+    host.app.externalNotification.delivery.detailLevel = 'compact';
+    Reflect.deleteProperty(host.app.explorationSettings, 'starOrderOptions');
+    now.mockRestore();
   }
 });
