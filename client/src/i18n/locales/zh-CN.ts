@@ -2552,7 +2552,7 @@ export default {
         planet: '未知星球',
         hidden: '未知料理',
         preferences: '提醒设置',
-        hint: '手玩时仅整点提醒。钓鱼时可按基础报酬筛选，不含速递费。',
+        hint: '手玩时仅整点提醒。自动查单限简繁中文游戏，报酬不含速递费。',
       },
       AssistEncyclopedia: {
         label: '万象收藏自动领取',

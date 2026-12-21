@@ -23,6 +23,7 @@ from .daily.catalog import PHONE_APPS
 from .daily.clock import server_day_key
 from .game_view import desquash_frame, hud_x, panel_x
 from .img_types import Frame
+from .zh_text import normalize_zh_ocr, normalize_zh_recipe_name
 from .ort_ctypes import create_ort_session
 from .task_control import TaskStopped
 from .runtime_paths import data_directory
@@ -204,7 +205,7 @@ def recognize(image: Frame) -> str:
     if image.size == 0:
         return ""
     net, alphabet = reader()
-    w = round(48 * image.shape[1] / image.shape[0])
+    w = max(1, round(48 * image.shape[1] / image.shape[0]))
     blob = np.zeros((1, 3, 48, max(320, w)), np.float32)
     blob[0, :, :, :w] = cv2.resize(image, (w, 48)).transpose(2, 0, 1) / 127.5 - 1
     output = net.run(blob)[0]
@@ -214,12 +215,16 @@ def recognize(image: Frame) -> str:
                    and output[i,k] > 0.60).strip())
 
 
+def _label(crop: Frame) -> str:
+    return normalize_zh_ocr("".join(recognize(crop).split()))
+
+
 def order_page(frame: Frame | None) -> bool:
-    return frame is not None and frame.shape[:2] == (720, 1280) and "星订单" in recognize(frame[22:59, 86:176])
+    return frame is not None and frame.shape[:2] == (720, 1280) and "星订单" in _label(frame[22:59, 86:176])
 
 
 def remaining(frame: Frame) -> int | None:
-    text = recognize(frame[23:57, 181:333])
+    text = _label(frame[23:57, 181:333])
     found = re.search(r"订单\s*[:：]?\s*([0-3])\s*$", text)
     return int(found[1]) if found else None
 
@@ -250,12 +255,12 @@ def prices(frame: Frame) -> list[Card]:
         digits = recognize(frame[y-6:y+25, x+w+2:x+w+75])
         if not digits.isascii() or not digits.isdecimal() or int(digits) not in PRICES:
             continue
-        name = recognize(frame[y-112:y-80, left+21:left+219]).rstrip("。.")
+        name = _label(frame[y-112:y-80, left+21:left+219]).rstrip("。.")
         if "订单" not in name and "求助" not in name:
             # Highlight compression can erase a stroke after resizing. Retry with
             # more padding on the same frame; still require the complete label.
-            name = recognize(frame[y-114:y-78, left+21:left+219]).rstrip("。.")
-        dish = recognize(frame[y-76:y-45, left+72:left+213]).lstrip("0123456789 ")
+            name = _label(frame[y-114:y-78, left+21:left+219]).rstrip("。.")
+        dish = normalize_zh_recipe_name(recognize(frame[y-76:y-45, left+72:left+213]).lstrip("0123456789 "))
         if "订单" not in name or "求助" in name or "求助" in dish:
             continue
         # A covered dish has a gold cloche with a question mark in the centre.
@@ -285,39 +290,42 @@ def _phone_labels(runtime, frame: Frame):
     # Only the phone's left-side app grid can authorize a click or a return.
     hits = [h for h in runtime.ocr(frame=frame)
             if 0 < h.center[0] < 620 and 125 < h.center[1] < 615 and h.score >= 0.60]
-    labels = {h.text.strip() for h in hits}
+    names = [(normalize_zh_ocr("".join(h.text.split())), h) for h in hits]
+    labels = {name for name, _ in names}
     apps = sum(bool(labels.intersection(entries)) for entries in PHONE_APPS.values())
-    star = next((h for h in hits if h.text.strip()=="星订单" and h.score>=0.75), None)
+    star = next((h for name, h in names if name in PHONE_APPS["star_express"] and h.score >= 0.75), None)
     return apps >= 3, star
 
 
 def _restore(rt, idle: Callable[[Frame], bool]) -> bool:
-    """Back out once per recognized screen. Never toggle Esc from the HUD."""
-    closed: set[str] = set()
-    ready = 0
+    """Allow one retry per identified menu. Unknown frames break the streak."""
+    attempts = {"orders": 0, "phone": 0}
+    previous = ""
+    stable = 0
     for _ in range(17):
         if rt.stopped:
             return False
         frame = rt.capture()
         if frame is None:
-            rt.sleep(0.20)
-            continue
-        if order_page(_panel(rt, frame)):
-            screen = "orders"
+            screen = ""
         elif idle(frame):
-            ready += 1
-            if ready >= 2:
-                return True
-            rt.sleep(0.14)
-            continue
+            screen = "hud"
+        elif order_page(_panel(rt, frame)):
+            screen = "orders"
         else:
             screen = "phone" if _phone(rt, frame)[0] else ""
-        ready = 0
-        if screen and screen not in closed:
-            closed.add(screen)
+        stable = stable + 1 if previous == screen else 1
+        previous = screen
+        if screen == "hud" and stable >= 2:
+            return True
+        if screen in attempts and (attempts[screen] == 0 or (attempts[screen] == 1 and stable >= 4)):
+            if rt.stopped:
+                return False
+            attempts[screen] += 1
+            stable = 0
             rt.press_key("menu", post_delay=0.75)
         else:
-            rt.sleep(0.20)
+            rt.sleep(0.14 if screen == "hud" else 0.20)
     return False
 
 
@@ -338,7 +346,10 @@ def _order_contrast(frame: Frame) -> Frame:
     """Correct only compressed controller output. Leave normal HDR tone mapping intact."""
     # The dark accept buttons and light card faces provide stable references even
     # when HDR output is washed out. A shared LUT keeps the gold coin hue intact.
-    dark, light = np.percentile(frame[::8, ::8], (0.5, 99.5))
+    # Ignore ultrawide side bars when estimating levels, apply the same LUT
+    # to both HUD edges and the centre so stitched pixels stay consistent.
+    left = max(0, (frame.shape[1] - 1280) // 2)
+    dark, light = np.percentile(frame[::8, left:left+1280:8], (0.5, 99.5))
     span = float(light - dark)
     if not 60 <= span < 178:
         return frame
@@ -350,20 +361,21 @@ def _panel_and_track(rt, frame):
     if frame is None or frame.shape[:2] != (720, 1280):
         return frame, None
     scale = _horizontal(rt)
-    natural = desquash_frame(frame, scale)
+    natural = _order_contrast(desquash_frame(frame, scale))
     left = (natural.shape[1] - 1280) // 2
     panel = order_view(natural[:, left:left+1280], getattr(rt, "capture_vertical_scale", 1.0))
     track_x = panel_x(1242, scale)
     if left:
         # Cards are centred. Some full-screen menus pin the title or scrollbar
-        # independently to the HUD edges. desquash_frame allocated a fresh image.
+        # independently to the HUD edges. Keep the candidate views independent.
+        panel = panel.copy()
         if not order_page(panel) and order_page(natural[:, :1280]):
             panel[:80, :340] = natural[:80, :340]
         edge = natural[:, -1280:]
         if _thumb(panel) is None and _thumb(edge) is not None:
             panel[90:622, 1226:1246] = edge[90:622, 1226:1246]
             track_x = hud_x(1242, scale)
-    return _order_contrast(panel), track_x
+    return panel, track_x
 
 
 def _panel(rt, frame):
@@ -399,7 +411,15 @@ def _can_accept(frame: Frame, card: Card) -> bool:
         return False
     x = 117 + card.column * 252
     button = frame[card.y+108:card.y+156, x+66:x+167]
-    return recognize(button).strip() == "接单"
+    label = _label(button)
+    if label == "接单":
+        return True
+    # Dark button with light lettering: retry a clipped glyph on the same
+    # frame. Never accept by shape alone or trim an explicit status like 已接单.
+    if label not in ("", "接", "单"):
+        return False
+    dark = float(np.mean(button.max(axis=2) < 125))
+    return 0.60 <= dark <= 0.96 and _label(button[4:-4, 13:88]) == "接单"
 
 
 def _details(frame: Frame, card: Card) -> dict[str, Any]:
@@ -409,7 +429,7 @@ def _details(frame: Frame, card: Card) -> dict[str, Any]:
     if card.dish and card.dish != "接单后揭晓":
         stock = recognize(frame[y-49:y-24, x+136:x+174])
     fee = recognize(frame[y+32:y+57, x+140:x+180])
-    duration = recognize(frame[y+78:y+111, x+99:x+170])
+    duration = _label(frame[y+78:y+111, x+99:x+170])
     minutes = re.fullmatch(r"([1-9][0-9]?)分钟", duration)
     return {
         "price": card.price,
@@ -690,7 +710,10 @@ def _inspect(rt, idle: Callable[[Frame], bool], account: str | None) -> bool:
             except Exception as exc:
                 rt.log(f"星订单返回失败：{type(exc).__name__}")
             if restored:
-                publish_result(report)
+                if time.time() - hour * 3600 >= 53:
+                    rt.log("星订单：查单结果已超出本轮 53 秒时限，跳过提醒。", detail=True)
+                else:
+                    publish_result(report)
     if not restored:
         if not rt.stopped:
             rt.log("星订单：无法确认回到游戏主界面，已停止钓鱼以避免误操作。")

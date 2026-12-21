@@ -86,10 +86,13 @@ fn exhausted(config: &std::path::Path, day: &str) -> bool {
         return false;
     }
     let active = |path: &str, key: &str| {
-        read_json(&config.join(path))
-            .ok()
-            .flatten()
-            .and_then(|v| v[key].as_str().map(str::to_owned))
+        read_json(&config.join(path)).ok().flatten().and_then(|v| {
+            v[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|id| !id.is_empty() && *id != "default")
+                .map(str::to_owned)
+        })
     };
     let Some(account) = active("accounts/index.json", "active_game_account")
         .or_else(|| active("account_state.json", "current_uid"))
@@ -219,6 +222,20 @@ mod tests {
         .unwrap();
         assert!(exhausted(dir, "2026-12-21"));
         assert!(!exhausted(dir, "2026-12-22"));
+        for placeholder in ["", "default"] {
+            std::fs::write(
+                dir.join("accounts/index.json"),
+                serde_json::json!({"active_game_account":placeholder}).to_string(),
+            )
+            .unwrap();
+            assert!(exhausted(dir, "2026-12-21"));
+        }
+        std::fs::write(
+            dir.join("account_state.json"),
+            r#"{"current_uid":"CN:234567"}"#,
+        )
+        .unwrap();
+        assert!(!exhausted(dir, "2026-12-21"));
         std::fs::write(
             dir.join("accounts/index.json"),
             r#"{"active_game_account":"CN:234567"}"#,

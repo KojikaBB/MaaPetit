@@ -6,6 +6,7 @@ import { useExplorationStore } from '@/services/explorationService';
 import { useAppStore } from '@/stores/appStore';
 import { canRemindStarOrder, defaultStarOrderOptions } from '@/types/exploration';
 import { beginSubscriptionNotification } from '@/services/subscriptionNotification';
+import { localizedPackName } from './handbook';
 import { loggers } from './logger';
 
 interface Quote {
@@ -17,10 +18,11 @@ interface Quote {
 
 export function quoteText(quote: Quote) {
   const label = (key: string) => i18n.t('residentAssist.features.AssistStarOrder.' + key);
+  const displayName = (raw: string) => localizedPackName(raw, i18n.language) || raw || label('unknown');
   const lines = [...quote.orders].sort((a, b) => b.price - a.price).map((order, i) => {
-    const name = order.name === '来自未知星球' ? label('planet') : order.name || label('unknown');
+    const name = order.name === '来自未知星球' ? label('planet') : displayName(order.name);
     const hidden = order.dish === '接单后揭晓';
-    const dish = hidden ? label('hidden') : order.dish || label('unknown');
+    const dish = hidden ? label('hidden') : displayName(order.dish);
     const stock = hidden || !order.dish || order.stock == null ? '❓' : order.stock > 0 ? '✅' : '❌';
     const number = i < 20 ? String.fromCodePoint(0x2460 + i) : String(i + 1) + '.';
     const reward = ['🪙 ' + label('base') + ' ' + order.price];

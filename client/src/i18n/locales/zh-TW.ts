@@ -2551,7 +2551,7 @@ export default {
         planet: '未知星球',
         hidden: '未知料理',
         preferences: '提醒設定',
-        hint: '手動遊玩時僅整點提醒。釣魚時可依基礎報酬篩選，不含速遞費。',
+        hint: '手動遊玩時僅整點提醒。自動查單限繁簡中文遊戲，報酬不含速遞費。',
       },
       AssistEncyclopedia: {
         label: '萬象收藏自動領取',

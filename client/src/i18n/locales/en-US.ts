@@ -2583,7 +2583,7 @@ export default {
         minutes: 'min',
         from: 'Start',
         until: 'End',
-        equal: 'Equal times disable quiet hours',
+        equal: 'Matching times disable this period',
         unknown: 'Unknown',
         partial: 'Only confirmed orders are shown. Some could not be read.',
         label: 'Hourly Star Orders reminder',
@@ -2597,7 +2597,7 @@ export default {
         planet: 'Unknown planet',
         hidden: 'Unknown dish',
         preferences: 'Reminder settings',
-        hint: 'Hourly reminders. While fishing, filter by base pay excluding express fees.',
+        hint: 'Hourly reminders. Auto-check requires Chinese game text (Simplified or Traditional). Base pay excludes express fees.',
       },
       AssistEncyclopedia: {
         label: 'Encyclopedia Auto-Claim',

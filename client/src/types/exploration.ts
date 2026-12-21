@@ -130,6 +130,7 @@ export interface StarOrderOptions extends QuietPeriod {
   extraQuiet?: QuietPeriod[];
 }
 
+export const maxStarOrderQuietPeriods = 4;
 export const starOrderPrices = [150, 200, 300, 400, 450, 600, 750, 800, 1000];
 export const defaultStarOrderOptions: StarOrderOptions = {
   fishing: false, minimum: 600, quiet: false, from: 23, until: 8,
@@ -139,6 +140,7 @@ function normalizeOrderOptions(value: Partial<StarOrderOptions>): StarOrderOptio
   const validHour = (hour: unknown) => typeof hour === 'number' && Number.isInteger(hour) && hour >= 0 && hour < 24;
   const extraQuiet = Array.isArray(value.extraQuiet)
     ? value.extraQuiet.filter(period => validHour(period?.from) && validHour(period?.until))
+      .slice(0, maxStarOrderQuietPeriods - 1)
     : [];
   return {
     fishing: value.fishing === true,

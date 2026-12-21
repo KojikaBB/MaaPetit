@@ -188,7 +188,7 @@ async fn schedule(app: AppHandle, generation: Weak<()>, settings: Settings) {
             MUTED.load(Ordering::Relaxed)
         );
         #[cfg(windows)]
-        let bell = show_bell(&app, true).await.unwrap_or_else(|err| {
+        let bell = show_bell(&app, None).await.unwrap_or_else(|err| {
             log::warn!("Star order bell: {err}");
             None
         });
@@ -254,7 +254,12 @@ impl Drop for Bell {
 }
 
 #[cfg(windows)]
-async fn show_bell(app: &AppHandle, animate: bool) -> tauri::Result<Option<Bell>> {
+// None means the game lost focus or the original badge expired. Only those
+// cases may keep waiting. WebView failures propagate to stop the restore loop.
+async fn show_bell(
+    app: &AppHandle,
+    restore_since: Option<Duration>,
+) -> tauri::Result<Option<Bell>> {
     use super::win32_overlay::{configure_overlay_window, foreground_game_rect, show_no_activate};
     use tauri::{WebviewUrl, WebviewWindowBuilder};
     // A standalone inline SVG page, only while the game is actually visible.
@@ -295,17 +300,26 @@ async fn show_bell(app: &AppHandle, animate: bool) -> tauri::Result<Option<Bell>
         .await
         .is_err()
     {
-        log::warn!("Star order bell load timed out");
-        return Ok(None);
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "Star order bell load timed out",
+        )
+        .into());
     }
     let Some(area) = foreground_game_rect() else {
         return Ok(None);
     };
-    bell.place(area)?;
-    if !show_no_activate(&bell.window) {
+    if restore_since.is_some_and(|shown| !badge_active(shown, now())) {
         return Ok(None);
     }
-    if animate {
+    bell.place(area)?;
+    if !show_no_activate(&bell.window) {
+        if foreground_game_rect().is_none() {
+            return Ok(None);
+        }
+        return Err(std::io::Error::other("Cannot display star order bell").into());
+    }
+    if restore_since.is_none() {
         bell.window
             .eval("document.documentElement.classList.add('ringing')")?;
     }
@@ -323,13 +337,11 @@ async fn follow_game(
     while badge_active(shown, now()) {
         if let Some(area) = foreground_game_rect() {
             if bell.is_none() {
-                bell = show_bell(app, false).await?;
-                if bell.is_none() {
-                    break;
-                }
+                bell = show_bell(app, Some(shown)).await?;
+            } else if let Some(b) = bell.as_mut() {
+                b.place(area)?;
             }
             if let Some(b) = bell.as_mut() {
-                b.place(area)?;
                 z_order.update(&b.window, true);
             }
         } else if bell.take().is_some() {
@@ -441,6 +453,17 @@ mod tests {
         assert!(!badge_active(shown, shown + Duration::from_secs(60)));
         assert!(!badge_active(shown, shown + Duration::from_secs(61)));
         assert!(!badge_active(shown, shown - Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn focus_loss_during_reload_does_not_change_the_original_deadline() {
+        let start = Duration::from_secs(42);
+        for (elapsed, active) in [(0, true), (8, true), (10, true), (59, true), (60, false)] {
+            assert_eq!(
+                badge_active(start, start + Duration::from_secs(elapsed)),
+                active
+            );
+        }
     }
 
     #[test]

@@ -32,7 +32,7 @@ vi.mock('@/services/explorationService', () => ({
 vi.mock('@/stores/appStore', () => ({
   useAppStore: Object.assign((select: (s: typeof host.app) => unknown) => select(host.app), { getState: () => host.app }),
 }));
-vi.mock('@/i18n', () => ({ default: { t: (key: string) => key.endsWith('.hidden') ? '未知料理' : key } }));
+vi.mock('@/i18n', () => ({ default: { language: 'zh-CN', t: (key: string) => key.endsWith('.hidden') ? '未知料理' : key.endsWith('.planet') ? '未知星球' : key } }));
 
 vi.mock('@/services/subscriptionNotification', () => ({
   beginSubscriptionNotification: host.begin,
@@ -40,7 +40,8 @@ vi.mock('@/services/subscriptionNotification', () => ({
 vi.mock('@/utils/logger', () => ({ loggers: {} }));
 
 import { DebugOverlaySyncBridge } from '@/components/DebugOverlaySyncBridge';
-import { useStarOrderReminder } from '@/utils/useStarOrderReminder';
+import i18n from '@/i18n';
+import { quoteText, useStarOrderReminder } from '@/utils/useStarOrderReminder';
 
 beforeEach(() => { vi.clearAllMocks(); });
 
@@ -148,7 +149,7 @@ it('sends only textual details for a filtered hidden order using the existing su
     await receive({payload: {...event.payload, orders: [{price: 400, name: '云果', dish: '海鲜粥'}]}});
     expect(host.begin).toHaveBeenCalledTimes(1);
     const mixed = {payload: {...event.payload, orders: [
-      {price: 600, name: '未知星球', dish: '番茄烤薯饼', stock: 0, fee: 15, minutes: 50},
+      {price: 600, name: '来自未知星球', dish: '番茄烤薯饼', stock: 0, fee: 15, minutes: 50},
       {price: 800, name: '云果', dish: '海鲜粥', stock: 3},
     ]}};
     await receive(mixed);
@@ -169,5 +170,23 @@ it('sends only textual details for a filtered hidden order using the existing su
     host.app.externalNotification.delivery.detailLevel = 'compact';
     Reflect.deleteProperty(host.app.explorationSettings, 'starOrderOptions');
     now.mockRestore();
+  }
+});
+
+
+it('localizes known names without replacing an unknown player or inventing stock', () => {
+  const quote = {hour:1,remaining:1,partial:false,orders:[
+    {price:300,name:'哈佩诺',dish:'肉饼蒸蛋',stock:0},
+    {price:600,name:'小岛玩家',dish:'接单后揭晓',stock:null},
+  ]};
+  try {
+    i18n.language = 'zh-TW';
+    expect(quoteText(quote)).toContain('哈佩諾 · 肉餅蒸蛋');
+    i18n.language = 'en-US';
+    expect(quoteText(quote)).toContain('Harpeno · Steamed Eggs with Meat Patty');
+    expect(quoteText(quote)).toContain('小岛玩家');
+    expect(quoteText(quote)).toContain('❓');
+  } finally {
+    i18n.language = 'zh-CN';
   }
 });

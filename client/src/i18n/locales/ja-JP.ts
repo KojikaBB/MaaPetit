@@ -2593,7 +2593,7 @@ export default {
         planet: '未知の星',
         hidden: '不明な料理',
         preferences: '通知設定',
-        hint: '毎時ちょうどに通知。釣り中は速達料を除く基本報酬で絞り込めます。',
+        hint: '毎時通知。自動確認はゲーム内表示が簡体字・繁体字中国語の場合のみ。速達料は除きます。',
       },
       AssistEncyclopedia: {
         label: '万象図鑑 自動受取',

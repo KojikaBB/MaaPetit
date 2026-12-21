@@ -2601,7 +2601,7 @@ export default {
         planet: 'Hành tinh chưa biết',
         hidden: 'Món chưa biết',
         preferences: 'Cài đặt thông báo',
-        hint: 'Nhắc mỗi giờ. Khi câu cá, lọc theo tiền thưởng cơ bản, không tính phí chuyển phát nhanh.',
+        hint: 'Nhắc mỗi giờ. Tự kiểm tra chỉ hỗ trợ trò chơi bằng tiếng Trung giản thể hoặc phồn thể. Không tính phí giao nhanh.',
       },
       AssistEncyclopedia: {
         label: 'Tự nhận Bách khoa',

@@ -211,3 +211,77 @@ def test_patrol_lease_and_test_mode(tmp_path, monkeypatch):
         return lease
 
     assert not run().exists()
+
+
+def test_restore_retries_each_swallowed_key_only_after_four_stable_frames(monkeypatch):
+    from unittest.mock import Mock
+    monkeypatch.setattr(so, "_panel", lambda _, frame: frame)
+    monkeypatch.setattr(so, "order_page", lambda frame: frame == "order")
+    monkeypatch.setattr(so, "_phone", lambda _, frame: (frame == "phone", None))
+    def run(sequence):
+        rt = Mock(stopped=False)
+        frames = iter(sequence)
+        rt.capture.side_effect = lambda: next(frames, None)
+        calls = []
+        rt.press_key.side_effect = lambda *a, **kw: calls.append(rt.capture.call_count)
+        return so._restore(rt, lambda frame: frame == "hud"), calls
+
+    assert run(["order"] * 5 + ["phone"] * 5 + ["hud"] * 2) == (True, [1, 5, 6, 10])
+    assert run(["order"] * 4 + ["hud"] * 2) == (True, [1])
+    assert run(["order"] * 3 + [None] + ["order"] * 3 + ["hud"] * 2) == (True, [1])
+    assert run(["order"] * 17) == (False, [1, 5])
+    assert run(["other"] * 17) == (False, [])
+    assert run(["hud", None, "hud"]) == (False, [])
+
+
+def test_wide_hdr_corrects_both_edges_before_testing_without_aliasing(monkeypatch):
+    from types import SimpleNamespace
+    rt = SimpleNamespace(capture_horizontal_scale=1280/1720, capture_vertical_scale=1.)
+    native = np.full((720,1720,3), 150, np.uint8)
+    native[100:180] = 50
+    native[30:45,100:130] = 70
+    native[220:530,1679:1685] = 152
+    original = native.copy()
+    monkeypatch.setattr(so, "desquash_frame", lambda *_: native)
+    monkeypatch.setattr(so, "order_page", lambda im: im[35,110,0] < 95 and im[40,170,0] > 200)
+    panel, x = so._panel_and_track(rt, native[:, 220:1500])
+    assert so.order_page(panel)
+    assert so._thumb(panel) is not None and x == so.hud_x(1242,1280/1720)
+    assert np.array_equal(native, original)
+
+
+def test_traditional_order_labels_and_dishes_share_the_simplified_path(monkeypatch):
+    from types import SimpleNamespace
+    from maapetit.agent.daily.runtime import OCRHit
+    frame = np.zeros((720,1280,3), np.uint8)
+    hits = [OCRHit(label,(100+i*80,230,60,25)) for i,label in
+            enumerate(["星訂單","備忘錄","活動中心"])]
+    opened, star = so._phone_labels(SimpleNamespace(ocr=lambda **kw: hits),frame)
+    assert opened and star is hits[0]
+    lines = iter(["星訂單","剩餘可接訂單：1","600","熱貝爾的星訂單","卡拉紅醬燉肉",
+                  "接單","0","15","50分鐘","已接單","00:36","剩餘可接訂單：0"])
+    monkeypatch.setattr(so,"recognize",lambda _:next(lines))
+    frame[266:286,202:222] = (45,162,208)
+    assert so.order_page(frame) and so.remaining(frame) == 1
+    card, = so.prices(frame)
+    assert card.name == "热贝尔" and card.dish == "卡拉红汁炖肉"
+    assert so._can_accept(frame,card)
+    result = so._details(frame,card)
+    assert (result["price"],result["stock"],result["minutes"]) == (600,0,50)
+    assert not so._can_accept(frame,card)
+    assert not so._can_accept(frame,card)
+    assert so.remaining(frame) == 0
+
+
+def test_button_crop_retries_only_a_partial_label_on_a_dark_button(monkeypatch):
+    from unittest.mock import Mock
+    frame = np.full((720,1280,3), 215, np.uint8)
+    card = so.Card(600, "来自未知星球", "海鲜粥", 266, 0)
+    read = Mock(return_value="接")
+    monkeypatch.setattr(so, "recognize", read)
+    assert not so._can_accept(frame,card) and read.call_count == 1
+    frame[374:422,183:284] = 50
+    frame[388:406,220:248] = 240
+    read.side_effect = ["已接單", "接", "接單"]
+    assert not so._can_accept(frame,card)
+    assert so._can_accept(frame,card)

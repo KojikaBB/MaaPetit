@@ -43,6 +43,7 @@ import {
   canRemindStarOrder,
   defaultStarOrderOptions,
   starOrderPrices,
+  maxStarOrderQuietPeriods,
   type QuietPeriod,
   type StarOrderOptions,
   explorationFeatures,
@@ -734,7 +735,7 @@ function OrderPreferences({ value, compact }: { value: StarOrderOptions; compact
     useAppStore.getState().setStarOrderOptions({ ...value, ...patch });
   const periods: QuietPeriod[] = [{ from: value.from, until: value.until }, ...(value.extraQuiet ?? [])];
   const setPeriods = ([first, ...rest]: QuietPeriod[]) =>
-    change({ ...first, extraQuiet: rest.length ? rest : undefined });
+    change({ ...first, extraQuiet: rest.length ? rest.slice(0, maxStarOrderQuietPeriods - 1) : undefined });
   const timeButton = 'inline-flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-bg-hover focus-visible:outline-2 focus-visible:outline-accent';
   const style = 'h-7 rounded-md border border-border bg-bg-primary px-1.5 text-xs text-text-primary';
   const hours = Array.from({ length: 24 }, (_, i) =>
@@ -783,7 +784,7 @@ function OrderPreferences({ value, compact }: { value: StarOrderOptions; compact
                       <Minus className="size-4" />
                     </button>
                   )}
-                  {index === periods.length - 1 && (
+                  {index === periods.length - 1 && periods.length < maxStarOrderQuietPeriods && (
                     <button type="button" className={clsx(timeButton, 'border border-border bg-bg-primary text-accent')}
                       aria-label={label('addPeriod')} data-mp-tooltip={label('addPeriod')}
                       onClick={() => setPeriods([...periods, { from: period.until, until: period.until }])}>
